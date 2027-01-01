@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">VoxBridge</string>
+    <string name="ime_service_label">VoxBridge Voice Keyboard</string>
+    <string name="ime_subtype_multilingual">Multilingual Voice Typing</string>
+    <string name="overlay_notification_channel_name">Floating Voice Typing</string>
+    <string name="overlay_notification_channel_desc">Active while the draggable floating microphone pill is running</string>
+    <string name="overlay_notification_title">VoxBridge Voice Pill Active</string>
+    <string name="overlay_notification_text">Tap the floating mic pill to dictate or pause</string>
+</resources>

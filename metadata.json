@@ -1,0 +1,6 @@
+{
+  "name": "VoxBridge",
+  "description": "Modular offline voice typing, multilingual TinyASR speech recognition, and on-device ML Kit translation platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
