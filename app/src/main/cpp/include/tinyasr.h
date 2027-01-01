@@ -22,6 +22,12 @@ tinyasr_models *tinyasr_load(
     char *err_buf,
     size_t err_cap);
 
+tinyasr_models *tinyasr_load_file(
+    const char *asr_path,
+    const char *vad_path,
+    char *err_buf,
+    size_t err_cap);
+
 void tinyasr_free(tinyasr_models *models);
 
 tinyasr_session *tinyasr_session_new(
@@ -45,18 +51,18 @@ void tinyasr_session_free(tinyasr_session *session);
 tinyasr_file *tinyasr_file_new(
     const tinyasr_models *models,
     const char *lang,
-    int threads,
+    uint32_t beam,
     char *err_buf,
     size_t err_cap);
 
-int tinyasr_file_push(
+void tinyasr_file_push(
     tinyasr_file *file_session,
     const float *pcm,
     size_t n_samples);
 
 const char *tinyasr_file_next(tinyasr_file *file_session);
 
-const char *tinyasr_file_finish(tinyasr_file *file_session);
+void tinyasr_file_finish(tinyasr_file *file_session);
 
 float tinyasr_file_progress(const tinyasr_file *file_session);
 

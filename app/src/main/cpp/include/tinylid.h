@@ -8,18 +8,21 @@
 extern "C" {
 #endif
 
-typedef struct tinylid_model tinylid_model;
+typedef struct TinylidModel TinylidModel;
 
-tinylid_model *tinylid_load(
+TinylidModel *tinylid_load(
     const uint8_t *bytes,
-    size_t len,
-    char *err_buf,
-    size_t err_cap);
+    size_t len);
 
-void tinylid_free(tinylid_model *model);
+void tinylid_set_vad(
+    TinylidModel *model,
+    const uint8_t *vad_bytes,
+    size_t vad_len);
+
+void tinylid_free(TinylidModel *model);
 
 int tinylid_detect(
-    const tinylid_model *model,
+    TinylidModel *model,
     const float *pcm,
     size_t n_samples,
     const char *candidates_csv,

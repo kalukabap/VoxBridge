@@ -163,6 +163,30 @@ class ImeTextBridge(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    fun publishPreviewOnly(rawText: String, note: String = "Preview ready — tap Copy (Gboard kept active)") {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return
+        _state.update {
+            it.copy(
+                previewFallbackText = trimmed,
+                statusNote = note
+            )
+        }
+    }
+
+    fun clearPreview() {
+        _state.update {
+            it.copy(
+                previewFallbackText = "",
+                statusNote = if (it.hasValidEditor) {
+                    "Cursor active in ${it.activePackageName.ifBlank { "app" }} — ready to insert"
+                } else {
+                    "Ready for voice dictation"
+                }
+            )
+        }
+    }
+
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText("VoxBridge Voice Text", text))

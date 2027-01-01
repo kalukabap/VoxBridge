@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.model.FloatingMicMode
 import com.example.core.model.PerformanceProfile
 import com.example.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -24,6 +25,7 @@ data class UserSettings(
     val enableTinyParFormatting: Boolean = true,
     val saveLocalHistory: Boolean = false,
     val autoInsertViaIme: Boolean = true,
+    val floatingMicMode: FloatingMicMode = FloatingMicMode.PREVIEW_COPY,
     val floatingPillCompact: Boolean = false,
     val floatingPillOpacity: Float = 0.96f,
     val favoriteToolIds: Set<String> = setOf("voice_workspace", "model_manager")
@@ -39,6 +41,7 @@ class SettingsRepository(private val context: Context) {
         val ENABLE_TINYPAR = booleanPreferencesKey("enable_tinypar")
         val SAVE_HISTORY = booleanPreferencesKey("save_local_history")
         val AUTO_INSERT_IME = booleanPreferencesKey("auto_insert_ime")
+        val FLOATING_MODE = stringPreferencesKey("floating_mic_mode")
         val PILL_COMPACT = booleanPreferencesKey("pill_compact")
         val PILL_OPACITY = floatPreferencesKey("pill_opacity")
         val FAVORITES = stringPreferencesKey("favorite_tools")
@@ -63,6 +66,9 @@ class SettingsRepository(private val context: Context) {
             enableTinyParFormatting = prefs[Keys.ENABLE_TINYPAR] ?: true,
             saveLocalHistory = prefs[Keys.SAVE_HISTORY] ?: false,
             autoInsertViaIme = prefs[Keys.AUTO_INSERT_IME] ?: true,
+            floatingMicMode = prefs[Keys.FLOATING_MODE]
+                ?.let { runCatching { FloatingMicMode.valueOf(it) }.getOrNull() }
+                ?: FloatingMicMode.PREVIEW_COPY,
             floatingPillCompact = prefs[Keys.PILL_COMPACT] ?: false,
             floatingPillOpacity = prefs[Keys.PILL_OPACITY] ?: 0.96f,
             favoriteToolIds = prefs[Keys.FAVORITES]
@@ -123,6 +129,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAutoInsertViaIme(enabled: Boolean) {
         context.voxDataStore.edit { it[Keys.AUTO_INSERT_IME] = enabled }
+    }
+
+    suspend fun setFloatingMicMode(mode: FloatingMicMode) {
+        context.voxDataStore.edit {
+            it[Keys.FLOATING_MODE] = mode.name
+            it[Keys.AUTO_INSERT_IME] = (mode == FloatingMicMode.DIRECT_IME)
+        }
     }
 
     suspend fun setFloatingPillCompact(compact: Boolean) {

@@ -108,7 +108,7 @@ class TinyAsrManifestRepository(
             ModelManifestEntry(
                 id = "en-es-it-pt",
                 name = "Spanish / Italian / Portuguese (+EN) Pack",
-                languages = listOf("es", "pt"),
+                languages = listOf("es", "it", "pt"),
                 downloadUrl = "$HF_BASE/models/en-es-it-pt.tzf.gz",
                 version = 10,
                 approxSizeBytes = 37_000_000L
@@ -148,7 +148,7 @@ class TinyAsrManifestRepository(
             ModelManifestEntry(
                 id = "en-ru-uk",
                 name = "Russian / Ukrainian (+EN) Pack",
-                languages = listOf("ru"),
+                languages = listOf("ru", "uk"),
                 downloadUrl = "$HF_BASE/models/en-ru-uk.tzf.gz",
                 version = 10,
                 approxSizeBytes = 36_000_000L
@@ -160,7 +160,24 @@ class TinyAsrManifestRepository(
                 downloadUrl = "$HF_BASE/models/ta-te.tzf.gz",
                 version = 10,
                 approxSizeBytes = 35_000_000L
-            )
+            ),
+            ModelManifestEntry("tr", "Turkish INT4 Pack", listOf("tr"), "$HF_BASE/models/tr.tzf.gz", 10, 34_000_000L),
+            ModelManifestEntry("vi", "Vietnamese INT4 Pack", listOf("vi"), "$HF_BASE/models/vi.tzf.gz", 10, 34_000_000L),
+            ModelManifestEntry("id-ms", "Indonesian / Malay INT4 Pack", listOf("id", "ms"), "$HF_BASE/models/id-ms.tzf.gz", 10, 35_000_000L),
+            ModelManifestEntry("th", "Thai INT4 Pack", listOf("th"), "$HF_BASE/models/th.tzf.gz", 10, 34_000_000L),
+            ModelManifestEntry("fa", "Persian INT4 Pack", listOf("fa"), "$HF_BASE/models/fa.tzf.gz", 10, 34_000_000L),
+            ModelManifestEntry("nl", "Dutch INT4 Pack", listOf("nl"), "$HF_BASE/models/nl.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("pl", "Polish INT4 Pack", listOf("pl"), "$HF_BASE/models/pl.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("ro", "Romanian INT4 Pack", listOf("ro"), "$HF_BASE/models/ro.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("cs-sk", "Czech / Slovak INT4 Pack", listOf("cs", "sk"), "$HF_BASE/models/cs-sk.tzf.gz", 10, 35_000_000L),
+            ModelManifestEntry("sv-da-no", "Swedish / Danish / Norwegian Pack", listOf("sv", "da", "no"), "$HF_BASE/models/sv-da-no.tzf.gz", 10, 36_000_000L),
+            ModelManifestEntry("fi", "Finnish INT4 Pack", listOf("fi"), "$HF_BASE/models/fi.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("el", "Greek INT4 Pack", listOf("el"), "$HF_BASE/models/el.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("he", "Hebrew INT4 Pack", listOf("he"), "$HF_BASE/models/he.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("hu", "Hungarian INT4 Pack", listOf("hu"), "$HF_BASE/models/hu.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("gu-kn", "Gujarati / Kannada INT4 Pack", listOf("gu", "kn"), "$HF_BASE/models/gu-kn.tzf.gz", 10, 35_000_000L),
+            ModelManifestEntry("sw", "Swahili INT4 Pack", listOf("sw"), "$HF_BASE/models/sw.tzf.gz", 10, 33_000_000L),
+            ModelManifestEntry("tl", "Tagalog / Filipino INT4 Pack", listOf("tl"), "$HF_BASE/models/tl.tzf.gz", 10, 33_000_000L)
         )
         return resolveCompatibleEntries(raw, maxSupportedVersion)
     }
@@ -168,14 +185,20 @@ class TinyAsrManifestRepository(
     suspend fun fetchRemoteCatalog(
         maxSupportedVersion: Int = TinyAsrNativeBridge.libraryVersion()
     ): Result<List<ModelManifestEntry>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder().url(MODELS_JSON_URL).build()
-            okHttpClient.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "HTTP ${response.code} fetching models.json" }
-                val body = response.body?.string().orEmpty()
-                parseModelsJson(body, maxSupportedVersion)
+        var lastError: Throwable? = null
+        for (attempt in 1..3) {
+            val res = runCatching {
+                val request = Request.Builder().url(MODELS_JSON_URL).build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "HTTP ${response.code} fetching models.json" }
+                    val body = response.body?.string().orEmpty()
+                    parseModelsJson(body, maxSupportedVersion)
+                }
             }
+            if (res.isSuccess) return@withContext res
+            lastError = res.exceptionOrNull()
         }
+        Result.failure(lastError ?: IllegalStateException("Failed fetching models.json"))
     }
 
     fun parseModelsJson(

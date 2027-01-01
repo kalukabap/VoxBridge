@@ -96,7 +96,9 @@ fun AudioFileScreen(
             EngineStatusBanner(
                 state = state.engineState,
                 onOpenModels = onOpenModels,
-                onOpenNativeGuide = onOpenNativeGuide
+                onOpenNativeGuide = onOpenNativeGuide,
+                installedPacksCount = state.modelCatalogItems.count { it.installed?.isValid == true },
+                isNativeLoaded = state.isNativeLoaded
             )
         }
 

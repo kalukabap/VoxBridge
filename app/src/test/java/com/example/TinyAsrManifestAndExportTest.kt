@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.core.engine.AudioDecoder
+import com.example.core.model.InstalledModelPack
+import com.example.core.model.SupportedLanguages
 import com.example.core.model.TranscriptSegment
 import com.example.engine.tinyasr.TinyAsrManifestRepository
 import com.example.export.TranscriptExporter
@@ -36,6 +38,39 @@ class TinyAsrManifestAndExportTest {
         assertEquals(10, enPack.version)
         assertTrue(enPack.downloadUrl.endsWith("en_v10.tzf.gz"))
         assertFalse(speechOnly.any { it.version > 10 })
+    }
+
+    @Test
+    fun `input and target languages derive independently with no 10 language cap`() {
+        val repo = TinyAsrManifestRepository()
+        val catalog = repo.defaultCatalog(maxSupportedVersion = 10)
+        val customInstalled = listOf(
+            InstalledModelPack(
+                packId = "custom_ne",
+                name = "Nepali Custom",
+                languages = listOf("ne"),
+                localFilePath = "/tmp/custom_ne.tzf",
+                sizeBytes = 4096L,
+                version = 10,
+                sha256 = "abc",
+                installedAtMillis = 1L,
+                isHelper = false,
+                helperRole = null,
+                isValid = true
+            )
+        )
+
+        val derivedInputs = SupportedLanguages.deriveInputLanguages(catalog, customInstalled)
+        val inputCodes = derivedInputs.map { it.code }.toSet()
+        assertTrue("Expected > 20 TinyASR input languages without cap, got ${inputCodes.size}", inputCodes.size > 20)
+        assertTrue(listOf("bn", "zh", "ja", "hi", "ur", "mr", "en", "ne").all { it in inputCodes })
+
+        val mlKitTargets = SupportedLanguages.deriveTargetLanguages(
+            listOf("en", "zh", "bn", "ja", "hi", "ur", "mr", "es", "fr", "de", "ar", "ko", "sw", "tl")
+        )
+        val targetCodes = mlKitTargets.map { it.code }.toSet()
+        assertEquals(14, targetCodes.size)
+        assertTrue(listOf("zh", "bn", "ja", "hi", "ur", "mr", "en", "sw").all { it in targetCodes })
     }
 
     @Test

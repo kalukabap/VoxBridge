@@ -1,6 +1,7 @@
 package com.example.core.model
 
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 data class LanguageSpec(
     val code: String,
@@ -12,6 +13,8 @@ data class LanguageSpec(
 )
 
 object SupportedLanguages {
+    val initialCoreCodes: Set<String> = setOf("en", "hi", "mr", "ur", "bn", "ja", "zh")
+
     val all: List<LanguageSpec> = listOf(
         LanguageSpec("en", "English", "English", "en", "en", isInitialCore = true),
         LanguageSpec("hi", "Hindi", "हिन्दी", "hi", "hi-mr-ur", isInitialCore = true),
@@ -28,16 +31,126 @@ object SupportedLanguages {
         LanguageSpec("ru", "Russian", "Русский", "ru", "en-ru-uk"),
         LanguageSpec("pt", "Portuguese", "Português", "pt", "en-es-it-pt"),
         LanguageSpec("ta", "Tamil", "தமிழ்", "ta", "ta-te"),
-        LanguageSpec("te", "Telugu", "తెలుగు", "te", "ta-te")
+        LanguageSpec("te", "Telugu", "తెలుగు", "te", "ta-te"),
+        LanguageSpec("it", "Italian", "Italiano", "it", "en-es-it-pt"),
+        LanguageSpec("uk", "Ukrainian", "Українська", "uk", "en-ru-uk"),
+        LanguageSpec("tr", "Turkish", "Türkçe", "tr", "tr"),
+        LanguageSpec("vi", "Vietnamese", "Tiếng Việt", "vi", "vi"),
+        LanguageSpec("id", "Indonesian", "Bahasa Indonesia", "id", "id"),
+        LanguageSpec("ms", "Malay", "Bahasa Melayu", "ms", "ms"),
+        LanguageSpec("th", "Thai", "ไทย", "th", "th"),
+        LanguageSpec("fa", "Persian", "فارسی", "fa", "fa"),
+        LanguageSpec("nl", "Dutch", "Nederlands", "nl", "nl"),
+        LanguageSpec("pl", "Polish", "Polski", "pl", "pl"),
+        LanguageSpec("gu", "Gujarati", "ગુજરાતી", "gu", "gu"),
+        LanguageSpec("kn", "Kannada", "ಕನ್ನಡ", "kn", "kn"),
+        LanguageSpec("tl", "Tagalog", "Tagalog", "tl", "tl"),
+        LanguageSpec("sw", "Swahili", "Kiswahili", "sw", "sw"),
+        LanguageSpec("ro", "Romanian", "Română", "ro", "ro"),
+        LanguageSpec("sv", "Swedish", "Svenska", "sv", "sv"),
+        LanguageSpec("cs", "Czech", "Čeština", "cs", "cs"),
+        LanguageSpec("el", "Greek", "Ελληνικά", "el", "el"),
+        LanguageSpec("he", "Hebrew", "עברית", "he", "he"),
+        LanguageSpec("hu", "Hungarian", "Magyar", "hu", "hu"),
+        LanguageSpec("fi", "Finnish", "Suomi", "fi", "fi"),
+        LanguageSpec("da", "Danish", "Dansk", "da", "da"),
+        LanguageSpec("no", "Norwegian", "Norsk", "no", "no"),
+        LanguageSpec("bg", "Bulgarian", "Български", "bg", "bg"),
+        LanguageSpec("hr", "Croatian", "Hrvatski", "hr", "hr"),
+        LanguageSpec("sk", "Slovak", "Slovenčina", "sk", "sk"),
+        LanguageSpec("sl", "Slovenian", "Slovenščina", "sl", "sl"),
+        LanguageSpec("lt", "Lithuanian", "Lietuvių", "lt", "lt"),
+        LanguageSpec("lv", "Latvian", "Latviešu", "lv", "lv"),
+        LanguageSpec("et", "Estonian", "Eesti", "et", "et"),
+        LanguageSpec("ca", "Catalan", "Català", "ca", "ca"),
+        LanguageSpec("gl", "Galician", "Galego", "gl", "gl"),
+        LanguageSpec("cy", "Welsh", "Cymraeg", "cy", "cy"),
+        LanguageSpec("af", "Afrikaans", "Afrikaans", "af", "af"),
+        LanguageSpec("be", "Belarusian", "Беларуская", "be", "be"),
+        LanguageSpec("eo", "Esperanto", "Esperanto", "eo", "eo"),
+        LanguageSpec("ga", "Irish", "Gaeilge", "ga", "ga"),
+        LanguageSpec("ht", "Haitian Creole", "Kreyòl ayisyen", "ht", "ht"),
+        LanguageSpec("is", "Icelandic", "Íslenska", "is", "is"),
+        LanguageSpec("ka", "Georgian", "ქართული", "ka", "ka"),
+        LanguageSpec("mk", "Macedonian", "Македонски", "mk", "mk"),
+        LanguageSpec("mt", "Maltese", "Malti", "mt", "mt"),
+        LanguageSpec("sq", "Albanian", "Shqip", "sq", "sq")
     )
 
     val byCode: Map<String, LanguageSpec> = all.associateBy { it.code }
 
+    fun specForCode(code: String, packIdHint: String = ""): LanguageSpec {
+        val norm = normalizeCode(code)
+        val curated = byCode[norm]
+        if (curated != null) {
+            return if (packIdHint.isNotBlank()) curated.copy(defaultPackId = packIdHint) else curated
+        }
+        val locale = Locale.forLanguageTag(norm)
+        val display = locale.getDisplayLanguage(Locale.ENGLISH)
+            .takeIf { it.isNotBlank() && !it.equals(norm, ignoreCase = true) }
+            ?: norm.uppercase(Locale.US)
+        val native = locale.getDisplayLanguage(locale)
+            .takeIf { it.isNotBlank() }
+            ?: display
+        return LanguageSpec(
+            code = norm,
+            displayName = display,
+            nativeName = native,
+            mlKitTag = norm,
+            defaultPackId = packIdHint.ifBlank { norm },
+            isInitialCore = norm in initialCoreCodes
+        )
+    }
+
     fun displayLabel(code: String): String =
-        byCode[code]?.displayName ?: code.uppercase()
+        specForCode(code).displayName
+
+    fun nativeLabel(code: String): String =
+        specForCode(code).nativeName
+
+    fun deriveInputLanguages(
+        catalog: List<ModelManifestEntry>,
+        installedPacks: List<InstalledModelPack>
+    ): List<LanguageSpec> {
+        val codeToPack = linkedMapOf<String, String>()
+        val installedCodes = linkedSetOf<String>()
+
+        installedPacks.filter { !it.isHelper }.forEach { pack ->
+            pack.languages.map(::normalizeCode).filter { it.isNotEmpty() }.forEach { code ->
+                installedCodes.add(code)
+                codeToPack.putIfAbsent(code, pack.packId)
+            }
+        }
+        catalog.filter { !it.isHelper }.forEach { entry ->
+            entry.languages.map(::normalizeCode).filter { it.isNotEmpty() }.forEach { code ->
+                codeToPack.putIfAbsent(code, entry.id)
+            }
+        }
+
+        val specs = codeToPack.entries.map { (code, packId) ->
+            specForCode(code, packIdHint = packId)
+        }
+
+        return specs.sortedWith(
+            compareByDescending<LanguageSpec> { it.code in installedCodes }
+                .thenByDescending { it.isInitialCore }
+                .thenBy { it.displayName }
+        )
+    }
+
+    fun deriveTargetLanguages(mlKitCodes: Collection<String>): List<LanguageSpec> {
+        val normalized = mlKitCodes.map(::normalizeCode).filter { it.isNotEmpty() }.distinct()
+        val source = if (normalized.isNotEmpty()) normalized else all.map { it.code }
+        return source.map { specForCode(it) }.sortedWith(
+            compareByDescending<LanguageSpec> { it.isInitialCore }
+                .thenBy { it.displayName }
+        )
+    }
 
     fun normalizeCode(raw: String): String {
-        val base = raw.trim().lowercase().substringBefore('-').substringBefore('_')
+        val clean = raw.trim().lowercase(Locale.US)
+        if (clean.isEmpty()) return ""
+        val base = clean.substringBefore('-').substringBefore('_')
         return when (base) {
             "cmn", "yue", "zh" -> "zh"
             "jpn" -> "ja"
@@ -46,9 +159,23 @@ object SupportedLanguages {
             "mar" -> "mr"
             "urd" -> "ur"
             "eng" -> "en"
+            "iw" -> "he"
+            "in" -> "id"
+            "ji" -> "yi"
             else -> base
         }
     }
+}
+
+enum class FloatingMicMode(val label: String, val subtitle: String) {
+    PREVIEW_COPY(
+        label = "Preview & Copy (Keep Gboard)",
+        subtitle = "Dictate anywhere with a compact preview/copy card while keeping Gboard active"
+    ),
+    DIRECT_IME(
+        label = "Direct Cursor Insert (VoxBridge KB)",
+        subtitle = "Inserts finalized text straight into active WhatsApp/Telegram/browser fields"
+    )
 }
 
 enum class HelperModelRole(val fileName: String, val displayName: String) {

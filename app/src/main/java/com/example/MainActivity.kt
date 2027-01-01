@@ -224,8 +224,9 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                                         vm.toggleVoiceTyping(insertIntoIme = false)
                                     }
                                 },
-                                onToggleInputLang = vm::toggleInputLanguage,
+                                onSetInputLangs = vm::setInputLanguages,
                                 onSelectTargetLang = vm::setFixedTargetLanguage,
+                                onDownloadMlKitModel = vm::downloadMlKitModel,
                                 onToggleTranslation = vm::setEnableTranslation,
                                 onAddManualText = vm::addManualTextToWorkspace,
                                 onEditSegment = vm::editWorkspaceSegment,
@@ -269,7 +270,9 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                                 state = state,
                                 onImportUri = vm::importPackFromUri,
                                 onSyncCatalog = vm::syncRemoteCatalog,
+                                onAutoSetupModels = vm::setupCoreAndSelectedModels,
                                 onDownloadCatalogPack = vm::downloadCatalogPack,
+                                onDismissPackError = vm::dismissPackError,
                                 onDeleteInstalledPack = vm::deleteInstalledPack,
                                 onDownloadMlKit = vm::downloadMlKitModel,
                                 onDeleteMlKit = vm::deleteMlKitModel,
@@ -295,7 +298,9 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                                     if (state.isOverlayRunning) vm.stopFloatingOverlay()
                                     else vm.startFloatingOverlay()
                                 },
+                                onSelectFloatingMode = vm::setFloatingMicMode,
                                 onToggleAutoInsert = vm::setAutoInsertViaIme,
+                                onToggleCompact = vm::setFloatingPillCompact,
                                 onPillOpacityChange = vm::setFloatingPillOpacity
                             )
                         }
@@ -305,8 +310,9 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                                 state = state,
                                 onSetThemeMode = vm::setThemeMode,
                                 onSetPerformanceProfile = vm::setPerformanceProfile,
-                                onToggleInputLanguage = vm::toggleInputLanguage,
+                                onSetInputLanguages = vm::setInputLanguages,
                                 onSelectTargetLanguage = vm::setFixedTargetLanguage,
+                                onDownloadMlKitModel = vm::downloadMlKitModel,
                                 onSetTinyPar = vm::setEnableTinyPar,
                                 onSetSaveHistory = vm::setSaveLocalHistory,
                                 onClearHistory = vm::clearHistory,

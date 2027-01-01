@@ -64,8 +64,9 @@ import com.example.ui.viewmodel.VoxBridgeUiState
 fun VoiceWorkspaceScreen(
     state: VoxBridgeUiState,
     onToggleMic: () -> Unit,
-    onToggleInputLang: (String) -> Unit,
+    onSetInputLangs: (List<String>) -> Unit,
     onSelectTargetLang: (String) -> Unit,
+    onDownloadMlKitModel: (String) -> Unit,
     onToggleTranslation: (Boolean) -> Unit,
     onAddManualText: (String, String) -> Unit,
     onEditSegment: (String, String, String) -> Unit,
@@ -100,6 +101,10 @@ fun VoiceWorkspaceScreen(
         }.trim()
     }
 
+    val installedCount = remember(state.modelCatalogItems) {
+        state.modelCatalogItems.count { it.installed?.isValid == true }
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -128,7 +133,9 @@ fun VoiceWorkspaceScreen(
             EngineStatusBanner(
                 state = state.engineState,
                 onOpenModels = onOpenModels,
-                onOpenNativeGuide = onOpenNativeGuide
+                onOpenNativeGuide = onOpenNativeGuide,
+                installedPacksCount = installedCount,
+                isNativeLoaded = state.isNativeLoaded
             )
         }
 
@@ -137,8 +144,13 @@ fun VoiceWorkspaceScreen(
                 selectedInputs = state.settings.selectedInputLanguages,
                 fixedTarget = state.settings.fixedTargetLanguage,
                 translationEnabled = state.settings.enableTranslation,
-                onToggleInput = onToggleInputLang,
-                onSelectTarget = onSelectTargetLang
+                availableInputLanguages = state.availableInputLanguages,
+                installedInputCodes = state.installedInputLanguageCodes,
+                availableTargetLanguages = state.availableTargetLanguages,
+                mlKitStates = state.mlKitModels,
+                onSetInputLanguages = onSetInputLangs,
+                onSelectTarget = onSelectTargetLang,
+                onDownloadTargetModel = onDownloadMlKitModel
             )
         }
 

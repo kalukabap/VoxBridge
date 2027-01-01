@@ -13,7 +13,9 @@ set_target_properties(tinyasr PROPERTIES
 
 add_library(tinyasr_jni SHARED tinyasr_jni.c)
 
+target_compile_features(tinyasr_jni PRIVATE c_std_11)
 target_include_directories(tinyasr_jni PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_options(tinyasr_jni PRIVATE "-Wl,-z,max-page-size=16384")
 
 find_library(log-lib log)
 

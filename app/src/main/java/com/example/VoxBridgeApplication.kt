@@ -47,6 +47,7 @@ class VoicePipelineCoordinator(
     val state: StateFlow<VoicePipelineState> = _state.asStateFlow()
 
     private var activeInsertViaIme = false
+    private var activeFromOverlay = false
 
     init {
         scope.launch {
@@ -65,16 +66,17 @@ class VoicePipelineCoordinator(
         }
     }
 
-    fun toggleVoiceTyping(insertIntoIme: Boolean) {
+    fun toggleVoiceTyping(insertIntoIme: Boolean, fromOverlay: Boolean = false) {
         if (audioCaptureEngine.isCapturing.value) {
             audioCaptureEngine.stopCapture()
             return
         }
-        startVoiceTyping(insertIntoIme)
+        startVoiceTyping(insertIntoIme, fromOverlay)
     }
 
-    fun startVoiceTyping(insertIntoIme: Boolean) {
+    fun startVoiceTyping(insertIntoIme: Boolean, fromOverlay: Boolean = false) {
         activeInsertViaIme = insertIntoIme
+        activeFromOverlay = fromOverlay
         scope.launch {
             val settings = settingsRepository.settings.first()
             speechEngine.refreshStatus(settings.selectedInputLanguages)
@@ -233,9 +235,25 @@ class VoicePipelineCoordinator(
                 } else {
                     outcome.text
                 }
-                if (activeInsertViaIme && settings.autoInsertViaIme) {
-                    imeTextBridge.insertFinalText(textToOutput)
+                val shouldInsert = if (activeFromOverlay) {
+                    settings.floatingMicMode == com.example.core.model.FloatingMicMode.DIRECT_IME &&
+                        settings.autoInsertViaIme
+                } else {
+                    activeInsertViaIme && settings.autoInsertViaIme
                 }
+
+                if (shouldInsert) {
+                    imeTextBridge.insertFinalText(textToOutput)
+                } else if (activeFromOverlay || activeInsertViaIme) {
+                    val outTag = if (settings.enableTranslation) {
+                        settings.fixedTargetLanguage.uppercase()
+                    } else "ORIG"
+                    imeTextBridge.publishPreviewOnly(
+                        rawText = textToOutput,
+                        note = "${outcome.detectedLanguageCode.uppercase()}→$outTag ready · Copy to paste (Gboard active)"
+                    )
+                }
+
                 if (settings.saveLocalHistory) {
                     database.historyDao().insert(
                         HistoryEntity(

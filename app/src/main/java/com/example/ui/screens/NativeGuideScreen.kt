@@ -50,29 +50,29 @@ fun NativeGuideScreen(
 
         item {
             GuideStepCard(
-                title = "1. Why Native Compilation Runs Locally",
-                body = "The AI Studio container provides the Android SDK without Android NDK, CMake, or Rust. VoxBridge includes the full C/JNI wrapper (app/src/main/cpp/tinyasr_jni.c), CMakeLists.txt, and native/build_tinyasr_android.sh."
+                title = "1. Zero-PC Option: GitHub Actions CI Build",
+                body = "AI Studio builds Android APKs without NDK/Rust. VoxBridge includes .github/workflows/build-tinyasr-apk.yml so you never need a PC or terminal:\n\n1) Push/sync this repo to GitHub.\n2) Open Actions → 'Build TinyASR ARM64 APK' → Run workflow.\n3) Download the 'VoxBridge-TinyASR-ARM64-debug' APK artifact containing lib/arm64-v8a/libtinyasr_jni.so."
             )
         }
 
         item {
             GuideStepCard(
-                title = "2. Compile TinyASR (aarch64-linux-android)",
-                body = "Run the included script in your workstation or CI with Rust + Android NDK r26+:\n\nchmod +x native/build_tinyasr_android.sh\n./native/build_tinyasr_android.sh\n\nThis builds libtinyasr.a with --features c-api for ARM64 NEON INT4 and copies tinyasr.h / tinylid.h."
+                title = "2. Workstation Option: Compile TinyASR (arm64-v8a)",
+                body = "If building locally with Rust + Android NDK r26+:\n\nchmod +x native/build_tinyasr_android.sh\n./native/build_tinyasr_android.sh\n\nCompiles dkaraush/tinyasr with --features c-api for ARM64 NEON INT4 and copies tinyasr.h / tinylid.h."
             )
         }
 
         item {
             GuideStepCard(
-                title = "3. Build APK with JNI Shared Library",
-                body = "./gradlew :app:assembleDebug -PenableNativeTinyAsr=true\n\napp/build.gradle.kts automatically enables CMake and bundles libtinyasr_jni.so for arm64-v8a."
+                title = "3. Assemble APK with Native JNI Bridge",
+                body = "./gradlew :app:assembleDebug -PenableNativeTinyAsr=true\n\napp/build.gradle.kts automatically enables CMake 3.22.1 (16KB page aligned) and packages libtinyasr_jni.so for arm64-v8a."
             )
         }
 
         item {
             GuideStepCard(
                 title = "4. Import .tzf.gz & Helper Models Offline",
-                body = "Open Model Manager to import en.tzf.gz, hi-mr-ur.tzf.gz, bn.tzf.gz, ja.tzf.gz, zh.tzf.gz, silero_vad.onnx.gz, tinylid.bin.gz, and tinypar.tpar.gz via Android's document picker or sync from HuggingFace."
+                body = "Open Model Manager → tap 'Auto-Setup Helpers & Selected' or 'Import .tzf.gz' to install en.tzf.gz, hi-mr-ur.tzf.gz, bn.tzf.gz, ja.tzf.gz, zh.tzf.gz, silero_vad.onnx, tinylid.bin, and tinypar.tpar."
             )
         }
     }

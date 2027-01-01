@@ -64,12 +64,15 @@ data class TranslationModelInfo(
     val languageCode: String,
     val displayName: String,
     val isDownloaded: Boolean,
-    val isDownloading: Boolean = false
+    val isDownloading: Boolean = false,
+    val nativeName: String = displayName,
+    val lastError: String? = null
 )
 
 interface TranslationEngine {
     val engineId: String
     val displayName: String
+    val supportedLanguageCodes: List<String>
     val modelStates: StateFlow<Map<String, TranslationModelInfo>>
 
     suspend fun refreshDownloadedModels()

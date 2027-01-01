@@ -17,8 +17,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -116,9 +121,10 @@ class TinyAsrSpeechEngine(
         ) ?: return@withContext null
 
         runCatching {
-            val obj = JSONObject(rawJson)
-            val lang = SupportedLanguages.normalizeCode(obj.optString("lang", candidates.first()))
-            val conf = obj.optDouble("confidence", 0.0).toFloat()
+            val obj = Json.parseToJsonElement(rawJson).jsonObject
+            val langRaw = obj["lang"]?.jsonPrimitive?.contentOrNull ?: candidates.first()
+            val lang = SupportedLanguages.normalizeCode(langRaw)
+            val conf = obj["confidence"]?.jsonPrimitive?.floatOrNull ?: 0f
             LanguageDetectionResult(
                 languageCode = lang,
                 confidence = conf,
@@ -324,21 +330,15 @@ class TinyAsrSpeechEngine(
         if (jsonStr.isNullOrBlank()) return null
         val trimmed = jsonStr.trim()
         return runCatching {
-            when {
-                trimmed.startsWith("[") -> {
-                    val arr = JSONArray(trimmed)
-                    val sb = StringBuilder()
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optJSONObject(i) ?: continue
-                        val t = item.optString("text", "")
-                        if (t.isNotBlank()) sb.append(t).append(' ')
-                    }
-                    sb.toString().trim()
-                }
-                trimmed.startsWith("{") -> JSONObject(trimmed).optString("text", "").trim()
+            val el = Json.parseToJsonElement(trimmed)
+            when (el) {
+                is JsonArray -> el.mapNotNull { item ->
+                    (item as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                }.joinToString(" ").trim()
+                is JsonObject -> el["text"]?.jsonPrimitive?.contentOrNull?.trim()
                 else -> trimmed
             }
-        }.getOrNull()
+        }.getOrElse { trimmed }
     }
 
     private fun segmentAudioByPause(pcm: FloatArray, silenceMs: Long): List<Pair<Int, Int>> {

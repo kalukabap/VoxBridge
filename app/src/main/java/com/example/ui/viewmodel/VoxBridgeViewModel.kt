@@ -15,7 +15,10 @@ import com.example.core.engine.TranslationModelInfo
 import com.example.core.model.AppPermissionState
 import com.example.core.model.AudioLevelFrame
 import com.example.core.model.EngineRuntimeState
+import com.example.core.model.FloatingMicMode
+import com.example.core.model.HelperModelRole
 import com.example.core.model.InstalledModelPack
+import com.example.core.model.LanguageSpec
 import com.example.core.model.ModelManifestEntry
 import com.example.core.model.ModelPackStatus
 import com.example.core.model.PerformanceProfile
@@ -30,6 +33,7 @@ import com.example.export.TranscriptExporter
 import com.example.ime.ImeBridgeState
 import com.example.ime.InsertOutcome
 import com.example.models.ModelCatalogItemUi
+import com.example.models.PackTransferState
 import com.example.overlay.FloatingMicOverlayService
 import com.example.permissions.PermissionCenter
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +61,11 @@ data class VoxBridgeUiState(
     val permissionState: AppPermissionState = AppPermissionState(false, false, false, false, false),
     val engineState: EngineRuntimeState = EngineRuntimeState.NativeLibraryMissing(""),
     val isNativeLoaded: Boolean = TinyAsrNativeBridge.isNativeLoaded,
+    val availableInputLanguages: List<LanguageSpec> = SupportedLanguages.all,
+    val installedInputLanguageCodes: Set<String> = emptySet(),
+    val installedHelperRoles: Set<HelperModelRole> = emptySet(),
+    val availableTargetLanguages: List<LanguageSpec> = SupportedLanguages.all,
+    val isAutoSettingUpModels: Boolean = false,
     val isListening: Boolean = false,
     val isProcessing: Boolean = false,
     val audioLevel: AudioLevelFrame = AudioLevelFrame(),
@@ -77,6 +86,7 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _permissions = MutableStateFlow(PermissionCenter.inspect(application))
     private val _fileState = MutableStateFlow(FileTranscriptionState())
+    private val _autoSetupRunning = MutableStateFlow(false)
     private val _snackbar = MutableStateFlow<String?>(null)
 
     private val baseTools = listOf(
@@ -90,7 +100,7 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
         ToolModuleDescriptor(
             id = "overlay_ime",
             title = "Floating Pill & Voice Keyboard",
-            subtitle = "Universal cursor insertion for WhatsApp, Telegram & browsers",
+            subtitle = "Keep Gboard via Preview/Copy or use VoxBridge IME direct insertion",
             category = "System Input",
             badge = "IME"
         ),
@@ -124,9 +134,10 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
         container.modelPackManager.catalog,
         container.modelPackManager.installedPacks,
         container.modelPackManager.activeStatuses,
-        container.translationEngine.modelStates
-    ) { catalog, installed, active, mlkit ->
-        ModelsSlice(catalog, installed, active, mlkit)
+        container.translationEngine.modelStates,
+        _autoSetupRunning
+    ) { catalog, installed, active, mlkit, autoSetup ->
+        ModelsSlice(catalog, installed, active, mlkit, autoSetup)
     }
 
     private val systemFlow = combine(
@@ -145,7 +156,7 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
             val inst = installedById[entry.id]
             val active = models.active[entry.id]
             val status = when {
-                active != null -> active.first
+                active != null -> active.status
                 inst != null && entry.version > inst.version -> ModelPackStatus.UPDATE_AVAILABLE
                 inst != null && inst.isValid -> ModelPackStatus.INSTALLED
                 inst != null -> ModelPackStatus.ERROR
@@ -155,7 +166,11 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
                 manifest = entry,
                 installed = inst,
                 status = status,
-                progress = active?.second ?: 0f
+                progress = active?.progress ?: 0f,
+                errorMessage = active?.errorMessage,
+                stageLabel = active?.stageLabel.orEmpty(),
+                bytesTransferred = active?.bytesTransferred ?: 0L,
+                totalBytes = active?.totalBytes ?: -1L
             )
         }
         // Append any custom-imported packs not in the manifest list
@@ -180,6 +195,18 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
 
+        val validInstalled = models.installed.filter { it.isValid }
+        val installedInputCodes = validInstalled
+            .filter { !it.isHelper }
+            .flatMap { it.languages }
+            .map(SupportedLanguages::normalizeCode)
+            .toSet()
+        val installedHelpers = validInstalled.mapNotNull { it.helperRole }.toSet()
+        val availableInputs = SupportedLanguages.deriveInputLanguages(models.catalog, validInstalled)
+        val availableTargets = SupportedLanguages.deriveTargetLanguages(
+            container.translationEngine.supportedLanguageCodes
+        )
+
         val mappedTools = baseTools.map { t ->
             t.copy(isFavorite = t.id in core.settings.favoriteToolIds)
         }
@@ -189,6 +216,11 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
             permissionState = core.perms,
             engineState = core.engineState,
             isNativeLoaded = TinyAsrNativeBridge.isNativeLoaded,
+            availableInputLanguages = availableInputs,
+            installedInputLanguageCodes = installedInputCodes,
+            installedHelperRoles = installedHelpers,
+            availableTargetLanguages = availableTargets,
+            isAutoSettingUpModels = models.autoSetup,
             isListening = core.pipeline.isListening,
             isProcessing = core.pipeline.isProcessing,
             audioLevel = core.level,
@@ -253,8 +285,28 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setInputLanguages(codes: List<String>) {
+        val cleaned = codes.map(SupportedLanguages::normalizeCode).filter { it.isNotEmpty() }.distinct()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            container.settingsRepository.setInputLanguages(cleaned)
+            container.speechEngine.refreshStatus(cleaned)
+        }
+    }
+
     fun setFixedTargetLanguage(code: String) {
-        viewModelScope.launch { container.settingsRepository.setFixedTargetLanguage(code) }
+        val norm = SupportedLanguages.normalizeCode(code)
+        viewModelScope.launch {
+            container.settingsRepository.setFixedTargetLanguage(norm)
+            if (!container.translationEngine.isModelDownloaded(norm)) {
+                val res = container.translationEngine.downloadModel(norm)
+                res.onSuccess {
+                    _snackbar.value = "Downloaded offline ${SupportedLanguages.displayLabel(norm)} translation model"
+                }.onFailure { err ->
+                    _snackbar.value = "Selected ${SupportedLanguages.displayLabel(norm)}; offline download failed: ${err.message}"
+                }
+            }
+        }
     }
 
     fun setEnableTranslation(enabled: Boolean) {
@@ -273,8 +325,48 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { container.settingsRepository.setAutoInsertViaIme(enabled) }
     }
 
+    fun setFloatingMicMode(mode: FloatingMicMode) {
+        viewModelScope.launch { container.settingsRepository.setFloatingMicMode(mode) }
+    }
+
+    fun setFloatingPillCompact(compact: Boolean) {
+        viewModelScope.launch { container.settingsRepository.setFloatingPillCompact(compact) }
+    }
+
     fun setFloatingPillOpacity(opacity: Float) {
         viewModelScope.launch { container.settingsRepository.setFloatingPillOpacity(opacity) }
+    }
+
+    fun setupCoreAndSelectedModels() {
+        if (_autoSetupRunning.value) return
+        viewModelScope.launch {
+            _autoSetupRunning.value = true
+            try {
+                val s = uiState.value.settings
+                val res = container.modelPackManager.setupCoreAndSelectedModels(s.selectedInputLanguages)
+                res.onSuccess { count ->
+                    container.speechEngine.refreshStatus(s.selectedInputLanguages)
+                    val targetMissing = s.enableTranslation &&
+                        !container.translationEngine.isModelDownloaded(s.fixedTargetLanguage)
+                    if (targetMissing) {
+                        container.translationEngine.downloadModel(s.fixedTargetLanguage)
+                    }
+                    _snackbar.value = if (count == 0 && !targetMissing) {
+                        "All core helpers and selected language packs are already installed."
+                    } else {
+                        "Auto-setup finished ($count TinyASR packs/helpers verified)."
+                    }
+                }.onFailure { err ->
+                    _snackbar.value = "Auto-setup incomplete: ${err.message}"
+                }
+            } finally {
+                _autoSetupRunning.value = false
+            }
+        }
+    }
+
+    fun dismissPackError(packId: String) {
+        container.modelPackManager.dismissError(packId)
     }
 
     fun toggleVoiceTyping(insertIntoIme: Boolean) {
@@ -574,8 +666,9 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
     private data class ModelsSlice(
         val catalog: List<ModelManifestEntry>,
         val installed: List<InstalledModelPack>,
-        val active: Map<String, Pair<ModelPackStatus, Float>>,
-        val mlkit: Map<String, TranslationModelInfo>
+        val active: Map<String, PackTransferState>,
+        val mlkit: Map<String, TranslationModelInfo>,
+        val autoSetup: Boolean
     )
 
     private data class SystemSlice(

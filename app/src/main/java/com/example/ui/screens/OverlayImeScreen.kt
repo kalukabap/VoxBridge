@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.core.model.FloatingMicMode
 import com.example.permissions.PermissionCenter
 import com.example.ui.viewmodel.VoxBridgeUiState
 
@@ -47,7 +50,9 @@ fun OverlayImeScreen(
     onRequestNotifPermission: () -> Unit,
     onRefreshPermissions: () -> Unit,
     onToggleOverlay: () -> Unit,
+    onSelectFloatingMode: (FloatingMicMode) -> Unit,
     onToggleAutoInsert: (Boolean) -> Unit,
+    onToggleCompact: (Boolean) -> Unit,
     onPillOpacityChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -68,7 +73,7 @@ fun OverlayImeScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Floating Pill & Voice Keyboard", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = "Configure Android permissions, enable VoxBridge IME, and test cursor insertion.",
+                        text = "Keep Gboard with Preview & Copy mode or switch to VoxBridge IME direct cursor insertion.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -116,7 +121,7 @@ fun OverlayImeScreen(
                         tag = "perm_overlay_btn"
                     )
                     PermissionRow(
-                        label = "Enable VoxBridge Keyboard",
+                        label = "Enable VoxBridge Keyboard (optional for Direct IME)",
                         granted = state.permissionState.imeEnabled,
                         actionLabel = "IME Settings",
                         onAction = { context.startActivity(PermissionCenter.inputMethodSettingsIntent()) },
@@ -155,6 +160,42 @@ fun OverlayImeScreen(
                         Text(if (state.isOverlayRunning) "Stop Floating Mic Pill" else "Launch Floating Mic Pill")
                     }
 
+                    Text("Floating Output Mode", style = MaterialTheme.typography.labelLarge)
+                    FloatingModeOptionCard(
+                        title = "Preview & Copy (Keep Gboard)",
+                        subtitle = "Keep your regular keyboard (Gboard). Floating pill previews recognized/translated text with Copy & Clear buttons.",
+                        selected = state.settings.floatingMicMode == FloatingMicMode.PREVIEW_COPY,
+                        onClick = { onSelectFloatingMode(FloatingMicMode.PREVIEW_COPY) },
+                        tag = "mode_preview_copy_card"
+                    )
+                    FloatingModeOptionCard(
+                        title = "Direct Cursor Insert (VoxBridge IME)",
+                        subtitle = "Commit finalized text straight at the active cursor in WhatsApp/Telegram/browsers; never auto-sends.",
+                        selected = state.settings.floatingMicMode == FloatingMicMode.DIRECT_IME,
+                        onClick = { onSelectFloatingMode(FloatingMicMode.DIRECT_IME) },
+                        tag = "mode_direct_ime_card"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Compact Floating Pill", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Uses a smaller footprint while keeping 48dp touch targets.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.floatingPillCompact,
+                            onCheckedChange = onToggleCompact,
+                            modifier = Modifier.testTag("pill_compact_switch")
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -163,7 +204,7 @@ fun OverlayImeScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Auto-insert finalized text via IME", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "Inserts at cursor only; never auto-sends WhatsApp/Telegram messages.",
+                                "Applies when VoxBridge IME is active; never auto-sends messages.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -254,6 +295,54 @@ private fun PermissionRow(
             modifier = Modifier.testTag(tag)
         ) {
             Text(if (granted) "OK" else actionLabel)
+        }
+    }
+}
+
+@Composable
+private fun FloatingModeOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            }
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = onClick
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

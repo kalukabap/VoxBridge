@@ -27,6 +27,7 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.VoxBridgeApplication
+import com.example.core.model.FloatingMicMode
 import com.example.core.model.SupportedLanguages
 import com.example.ime.WaveformStripView
 import kotlinx.coroutines.CoroutineScope
@@ -73,10 +74,15 @@ class FloatingMicOverlayService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
 
     private var micToggleBtn: Button? = null
+    private var modeBtn: Button? = null
+    private var centerCol: LinearLayout? = null
     private var langLabel: TextView? = null
+    private var statusLabel: TextView? = null
     private var previewRow: LinearLayout? = null
     private var previewLabel: TextView? = null
+    private var insertBtn: Button? = null
     private var waveformView: WaveformStripView? = null
+    private var currentMode: FloatingMicMode = FloatingMicMode.PREVIEW_COPY
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -115,7 +121,7 @@ class FloatingMicOverlayService : Service() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#EE0B1D2C"))
                 setStroke(dp(1), Color.parseColor("#2DD4BF"))
@@ -133,6 +139,7 @@ class FloatingMicOverlayService : Service() {
             text = "Mic"
             textSize = 12f
             isAllCaps = false
+            contentDescription = "Start or stop voice dictation"
             setTextColor(Color.parseColor("#042F2E"))
             minimumWidth = dp(48)
             minimumHeight = dp(48)
@@ -141,16 +148,20 @@ class FloatingMicOverlayService : Service() {
                 cornerRadius = dp(24).toFloat()
             }
             setOnClickListener {
-                container.voicePipeline.toggleVoiceTyping(insertIntoIme = true)
+                container.voicePipeline.toggleVoiceTyping(
+                    insertIntoIme = currentMode == FloatingMicMode.DIRECT_IME,
+                    fromOverlay = true
+                )
             }
         }
         micToggleBtn = toggleBtn
 
-        val centerCol = LinearLayout(this).apply {
+        val centerColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
-            layoutParams = LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(dp(146), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        centerCol = centerColumn
 
         val langText = TextView(this).apply {
             text = "EN+HI+BN → ZH"
@@ -163,17 +174,43 @@ class FloatingMicOverlayService : Service() {
         val wave = WaveformStripView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(20)
-            ).apply { topMargin = dp(4) }
+                dp(18)
+            ).apply { topMargin = dp(3) }
         }
         waveformView = wave
 
-        centerCol.addView(langText)
-        centerCol.addView(wave)
+        centerColumn.addView(langText)
+        centerColumn.addView(wave)
+
+        val modeSwitchBtn = Button(this).apply {
+            text = "COPY"
+            textSize = 10f
+            isAllCaps = true
+            contentDescription = "Switch between Copy Preview (keep Gboard) and Direct IME insertion"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1E293B"))
+                cornerRadius = dp(18).toFloat()
+            }
+            setOnClickListener {
+                val nextMode = if (currentMode == FloatingMicMode.PREVIEW_COPY) {
+                    FloatingMicMode.DIRECT_IME
+                } else {
+                    FloatingMicMode.PREVIEW_COPY
+                }
+                serviceScope.launch {
+                    container.settingsRepository.setFloatingMicMode(nextMode)
+                }
+            }
+        }
+        modeBtn = modeSwitchBtn
 
         val cancelBtn = Button(this).apply {
             text = "✕"
             textSize = 13f
+            contentDescription = "Close floating microphone pill"
             setTextColor(Color.parseColor("#F8FAFC"))
             minimumWidth = dp(48)
             minimumHeight = dp(48)
@@ -188,27 +225,64 @@ class FloatingMicOverlayService : Service() {
         }
 
         mainRow.addView(toggleBtn)
-        mainRow.addView(centerCol)
+        mainRow.addView(centerColumn)
+        mainRow.addView(modeSwitchBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(4) })
         mainRow.addView(cancelBtn)
         root.addView(mainRow)
 
-        val previewBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val errLabel = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#FCA5A5"))
             visibility = View.GONE
-            setPadding(dp(8), dp(6), dp(8), dp(4))
+            setPadding(dp(6), dp(4), dp(6), 0)
+            maxLines = 2
+        }
+        statusLabel = errLabel
+        root.addView(errLabel)
+
+        val previewBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(6), dp(6), dp(6), dp(2))
         }
         val pLabel = TextView(this).apply {
-            textSize = 11f
+            textSize = 11.5f
             setTextColor(Color.WHITE)
-            maxLines = 2
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 3
         }
         previewLabel = pLabel
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(4), 0, 0)
+        }
+        val insertActionBtn = Button(this).apply {
+            text = "Insert"
+            textSize = 11f
+            isAllCaps = false
+            contentDescription = "Insert preview text at cursor"
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setTextColor(Color.WHITE)
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0284C7"))
+                cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener {
+                val txt = container.imeTextBridge.state.value.previewFallbackText
+                if (txt.isNotBlank()) container.imeTextBridge.insertFinalText(txt)
+            }
+        }
+        insertBtn = insertActionBtn
         val copyBtn = Button(this).apply {
             text = "Copy"
             textSize = 11f
             isAllCaps = false
+            contentDescription = "Copy recognized text to clipboard"
             minimumWidth = dp(48)
             minimumHeight = dp(48)
             setTextColor(Color.WHITE)
@@ -221,8 +295,33 @@ class FloatingMicOverlayService : Service() {
                 if (txt.isNotBlank()) container.imeTextBridge.copyToClipboard(txt)
             }
         }
+        val clearBtn = Button(this).apply {
+            text = "Clear"
+            textSize = 11f
+            isAllCaps = false
+            contentDescription = "Clear preview text"
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#334155"))
+                cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener {
+                container.imeTextBridge.clearPreview()
+            }
+        }
+        actionsRow.addView(insertActionBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(4) })
+        actionsRow.addView(copyBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(4) })
+        actionsRow.addView(clearBtn)
         previewBox.addView(pLabel)
-        previewBox.addView(copyBtn)
+        previewBox.addView(actionsRow)
         previewRow = previewBox
         root.addView(previewBox)
 
@@ -288,14 +387,23 @@ class FloatingMicOverlayService : Service() {
     private fun observeState(root: View) {
         val container = (application as VoxBridgeApplication).container
         val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
         serviceScope.launch {
             launch {
                 container.settingsRepository.settings.collectLatest { settings ->
-                    val inStr = settings.selectedInputLanguages.joinToString("+") { it.uppercase() }
+                    currentMode = settings.floatingMicMode
+                    val inStr = settings.selectedInputLanguages.take(3).joinToString("+") { it.uppercase() } +
+                        if (settings.selectedInputLanguages.size > 3) "+…" else ""
                     val outStr = if (settings.enableTranslation) {
                         SupportedLanguages.normalizeCode(settings.fixedTargetLanguage).uppercase()
                     } else "ORIG"
                     langLabel?.text = "$inStr → $outStr"
+                    modeBtn?.text = if (settings.floatingMicMode == FloatingMicMode.PREVIEW_COPY) "COPY" else "IME"
+                    centerCol?.layoutParams = LinearLayout.LayoutParams(
+                        dp(if (settings.floatingPillCompact) 114 else 150),
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
                     root.alpha = settings.floatingPillOpacity
                 }
             }
@@ -314,10 +422,22 @@ class FloatingMicOverlayService : Service() {
                 }
             }
             launch {
+                container.voicePipeline.state.collectLatest { pipeline ->
+                    val msg = pipeline.lastMessage
+                    if (!msg.isNullOrBlank()) {
+                        statusLabel?.visibility = View.VISIBLE
+                        statusLabel?.text = msg
+                    } else {
+                        statusLabel?.visibility = View.GONE
+                    }
+                }
+            }
+            launch {
                 container.imeTextBridge.state.collectLatest { ime ->
                     if (ime.previewFallbackText.isNotBlank()) {
                         previewRow?.visibility = View.VISIBLE
                         previewLabel?.text = ime.previewFallbackText
+                        insertBtn?.visibility = if (ime.hasValidEditor) View.VISIBLE else View.GONE
                     } else {
                         previewRow?.visibility = View.GONE
                     }

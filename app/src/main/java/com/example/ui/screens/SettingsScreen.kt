@@ -35,8 +35,9 @@ fun SettingsScreen(
     state: VoxBridgeUiState,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetPerformanceProfile: (PerformanceProfile) -> Unit,
-    onToggleInputLanguage: (String) -> Unit,
+    onSetInputLanguages: (List<String>) -> Unit,
     onSelectTargetLanguage: (String) -> Unit,
+    onDownloadMlKitModel: (String) -> Unit,
     onSetTinyPar: (Boolean) -> Unit,
     onSetSaveHistory: (Boolean) -> Unit,
     onClearHistory: () -> Unit,
@@ -117,8 +118,13 @@ fun SettingsScreen(
                 selectedInputs = state.settings.selectedInputLanguages,
                 fixedTarget = state.settings.fixedTargetLanguage,
                 translationEnabled = state.settings.enableTranslation,
-                onToggleInput = onToggleInputLanguage,
-                onSelectTarget = onSelectTargetLanguage
+                availableInputLanguages = state.availableInputLanguages,
+                installedInputCodes = state.installedInputLanguageCodes,
+                availableTargetLanguages = state.availableTargetLanguages,
+                mlKitStates = state.mlKitModels,
+                onSetInputLanguages = onSetInputLanguages,
+                onSelectTarget = onSelectTargetLanguage,
+                onDownloadTargetModel = onDownloadMlKitModel
             )
         }
 

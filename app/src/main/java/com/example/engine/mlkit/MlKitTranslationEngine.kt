@@ -11,6 +11,7 @@ import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,11 +27,25 @@ class MlKitTranslationEngine : TranslationEngine {
 
     private val modelManager: RemoteModelManager by lazy { RemoteModelManager.getInstance() }
 
-    private val _modelStates = MutableStateFlow<Map<String, TranslationModelInfo>>(
-        SupportedLanguages.all.associate { spec ->
-            spec.code to TranslationModelInfo(
-                languageCode = spec.code,
+    override val supportedLanguageCodes: List<String> by lazy {
+        val raw = runCatching { TranslateLanguage.getAllLanguages().toList() }
+            .getOrElse { SupportedLanguages.all.map { it.code } }
+        raw.map(SupportedLanguages::normalizeCode)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedWith(
+                compareByDescending<String> { it in SupportedLanguages.initialCoreCodes }
+                    .thenBy { SupportedLanguages.displayLabel(it) }
+            )
+    }
+
+    private val _modelStates = MutableStateFlow(
+        supportedLanguageCodes.associateWith { code ->
+            val spec = SupportedLanguages.specForCode(code)
+            TranslationModelInfo(
+                languageCode = code,
                 displayName = spec.displayName,
+                nativeName = spec.nativeName,
                 isDownloaded = false
             )
         }
@@ -41,11 +56,13 @@ class MlKitTranslationEngine : TranslationEngine {
         withContext(Dispatchers.IO) {
             runCatching {
                 val downloaded = modelManager.getDownloadedModels(TranslateRemoteModel::class.java).awaitResult()
-                val downloadedTags = downloaded.map { it.language }.toSet()
+                val downloadedTags = downloaded.map { SupportedLanguages.normalizeCode(it.language) }.toSet()
                 _modelStates.update { current ->
                     current.mapValues { (code, info) ->
-                        val tag = toMlKitLanguage(code)
-                        info.copy(isDownloaded = tag != null && tag in downloadedTags)
+                        info.copy(
+                            isDownloaded = code in downloadedTags,
+                            lastError = if (code in downloadedTags) null else info.lastError
+                        )
                     }
                 }
             }
@@ -53,57 +70,77 @@ class MlKitTranslationEngine : TranslationEngine {
     }
 
     override suspend fun isModelDownloaded(languageCode: String): Boolean {
-        val tag = toMlKitLanguage(languageCode) ?: return false
-        return runCatching {
+        val norm = SupportedLanguages.normalizeCode(languageCode)
+        val tag = toMlKitLanguage(norm) ?: return false
+        val downloaded = runCatching {
             val model = TranslateRemoteModel.Builder(tag).build()
             modelManager.isModelDownloaded(model).awaitResult()
         }.getOrDefault(false)
+        _modelStates.update { current ->
+            val existing = current[norm] ?: return@update current
+            if (existing.isDownloaded == downloaded) current
+            else current + (norm to existing.copy(isDownloaded = downloaded))
+        }
+        return downloaded
     }
 
     override suspend fun downloadModel(languageCode: String, requireWifi: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val tag = toMlKitLanguage(languageCode)
+            val norm = SupportedLanguages.normalizeCode(languageCode)
+            val tag = toMlKitLanguage(norm)
                 ?: return@withContext Result.failure(IllegalArgumentException("Unsupported ML Kit language: $languageCode"))
+            val spec = SupportedLanguages.specForCode(norm)
+
             _modelStates.update { current ->
-                current.toMutableMap().apply {
-                    val existing = this[languageCode] ?: TranslationModelInfo(
-                        languageCode, SupportedLanguages.displayLabel(languageCode), false
-                    )
-                    this[languageCode] = existing.copy(isDownloading = true)
+                current + (norm to (current[norm] ?: TranslationModelInfo(
+                    languageCode = norm,
+                    displayName = spec.displayName,
+                    nativeName = spec.nativeName,
+                    isDownloaded = false
+                )).copy(isDownloading = true, lastError = null))
+            }
+
+            var lastErr: Throwable? = null
+            val delays = listOf(0L, 600L)
+            for (waitMs in delays) {
+                if (waitMs > 0L) delay(waitMs)
+                val attemptResult = runCatching {
+                    val model = TranslateRemoteModel.Builder(tag).build()
+                    val conditions = DownloadConditions.Builder().apply {
+                        if (requireWifi) requireWifi()
+                    }.build()
+                    modelManager.download(model, conditions).awaitResult()
+                    Unit
                 }
+                if (attemptResult.isSuccess) {
+                    _modelStates.update { current ->
+                        val existing = current[norm] ?: TranslationModelInfo(norm, spec.displayName, false, nativeName = spec.nativeName)
+                        current + (norm to existing.copy(isDownloading = false, isDownloaded = true, lastError = null))
+                    }
+                    return@withContext Result.success(Unit)
+                }
+                lastErr = attemptResult.exceptionOrNull()
             }
-            val result = runCatching {
-                val model = TranslateRemoteModel.Builder(tag).build()
-                val conditions = DownloadConditions.Builder().apply {
-                    if (requireWifi) requireWifi()
-                }.build()
-                modelManager.download(model, conditions).awaitResult()
-                Unit
-            }
+
+            val errMsg = lastErr?.message ?: "ML Kit model download failed for ${spec.displayName}"
             _modelStates.update { current ->
-                current.toMutableMap().apply {
-                    val existing = this[languageCode] ?: TranslationModelInfo(
-                        languageCode, SupportedLanguages.displayLabel(languageCode), false
-                    )
-                    this[languageCode] = existing.copy(
-                        isDownloading = false,
-                        isDownloaded = result.isSuccess || existing.isDownloaded
-                    )
-                }
+                val existing = current[norm] ?: TranslationModelInfo(norm, spec.displayName, false, nativeName = spec.nativeName)
+                current + (norm to existing.copy(isDownloading = false, lastError = errMsg))
             }
-            result
+            Result.failure(lastErr ?: IllegalStateException(errMsg))
         }
 
     override suspend fun deleteModel(languageCode: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val tag = toMlKitLanguage(languageCode)
+            val norm = SupportedLanguages.normalizeCode(languageCode)
+            val tag = toMlKitLanguage(norm)
                 ?: return@withContext Result.failure(IllegalArgumentException("Unsupported ML Kit language: $languageCode"))
             runCatching {
                 val model = TranslateRemoteModel.Builder(tag).build()
                 modelManager.deleteDownloadedModel(model).awaitResult()
                 _modelStates.update { current ->
                     current.toMutableMap().apply {
-                        this[languageCode]?.let { this[languageCode] = it.copy(isDownloaded = false) }
+                        this[norm]?.let { this[norm] = it.copy(isDownloaded = false, lastError = null) }
                     }
                 }
             }
@@ -121,9 +158,19 @@ class MlKitTranslationEngine : TranslationEngine {
         if (normSrc == normDst) return@withContext Result.success(cleanText)
 
         val srcTag = toMlKitLanguage(normSrc)
-            ?: return@withContext Result.failure(IllegalArgumentException("Unsupported source language: $normSrc"))
+            ?: return@withContext Result.failure(IllegalArgumentException("Unsupported ML Kit source language: $normSrc"))
         val dstTag = toMlKitLanguage(normDst)
-            ?: return@withContext Result.failure(IllegalArgumentException("Unsupported target language: $normDst"))
+            ?: return@withContext Result.failure(IllegalArgumentException("Unsupported ML Kit target language: $normDst"))
+
+        // Explicitly check & download missing source/target models with live status updates
+        if (!isModelDownloaded(normSrc)) {
+            val dlSrc = downloadModel(normSrc)
+            if (dlSrc.isFailure) return@withContext Result.failure(dlSrc.exceptionOrNull()!!)
+        }
+        if (!isModelDownloaded(normDst)) {
+            val dlDst = downloadModel(normDst)
+            if (dlDst.isFailure) return@withContext Result.failure(dlDst.exceptionOrNull()!!)
+        }
 
         runCatching {
             val options = TranslatorOptions.Builder()
@@ -132,8 +179,6 @@ class MlKitTranslationEngine : TranslationEngine {
                 .build()
             val translator = Translation.getClient(options)
             try {
-                // Ensure both offline models are downloaded; if device is online and missing,
-                // downloadModelIfNeeded fetches them; if offline and already downloaded, succeeds immediately.
                 translator.downloadModelIfNeeded().awaitResult()
                 translator.translate(cleanText).awaitResult()
             } finally {

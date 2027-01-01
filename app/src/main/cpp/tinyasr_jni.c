@@ -46,7 +46,7 @@ typedef struct {
 } jni_model_bundle;
 
 typedef struct {
-    tinylid_model *lid;
+    TinylidModel *lid;
     uint8_t *lid_buf;
 } jni_lid_bundle;
 
@@ -141,10 +141,9 @@ Java_com_example_engine_tinyasr_TinyAsrNativeBridge_nativeLoadLid(
     }
     (*env)->ReleaseStringUTFChars(env, lid_path_j, lid_path);
 
-    char err[512] = {0};
-    tinylid_model *lid = tinylid_load(lid_buf, lid_len, err, sizeof(err));
+    TinylidModel *lid = tinylid_load(lid_buf, lid_len);
     if (!lid) {
-        LOGE("tinylid_load failed: %s", err);
+        LOGE("tinylid_load failed");
         free(lid_buf);
         return 0L;
     }
@@ -255,7 +254,7 @@ Java_com_example_engine_tinyasr_TinyAsrNativeBridge_nativeCreateFileSession(
     if (!bundle || !bundle->models || !lang_j) return 0L;
     const char *lang = (*env)->GetStringUTFChars(env, lang_j, NULL);
     char err[512] = {0};
-    tinyasr_file *file_session = tinyasr_file_new(bundle->models, lang, (int)threads, err, sizeof(err));
+    tinyasr_file *file_session = tinyasr_file_new(bundle->models, lang, (uint32_t)threads, err, sizeof(err));
     (*env)->ReleaseStringUTFChars(env, lang_j, lang);
     if (!file_session) {
         LOGE("tinyasr_file_new failed: %s", err);
@@ -272,9 +271,9 @@ Java_com_example_engine_tinyasr_TinyAsrNativeBridge_nativePushFilePcm(
     if (!file_session || !pcm_j) return -1;
     jsize len = (*env)->GetArrayLength(env, pcm_j);
     jfloat *pcm = (*env)->GetFloatArrayElements(env, pcm_j, NULL);
-    int rc = tinyasr_file_push(file_session, pcm, (size_t)len);
+    tinyasr_file_push(file_session, pcm, (size_t)len);
     (*env)->ReleaseFloatArrayElements(env, pcm_j, pcm, JNI_ABORT);
-    return (jint)rc;
+    return 0;
 }
 
 JNIEXPORT jstring JNICALL
@@ -293,8 +292,9 @@ Java_com_example_engine_tinyasr_TinyAsrNativeBridge_nativeFinishFileSession(
     (void)thiz;
     tinyasr_file *file_session = (tinyasr_file *)(intptr_t)file_handle;
     if (!file_session) return NULL;
-    const char *res = tinyasr_file_finish(file_session);
-    return res ? (*env)->NewStringUTF(env, res) : NULL;
+    tinyasr_file_finish(file_session);
+    const char *next = tinyasr_file_next(file_session);
+    return next ? (*env)->NewStringUTF(env, next) : NULL;
 }
 
 JNIEXPORT void JNICALL
