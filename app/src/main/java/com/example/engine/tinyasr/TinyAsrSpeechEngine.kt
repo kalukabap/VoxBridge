@@ -5,132 +5,136 @@ import com.example.core.engine.RecognitionOutcome
 import com.example.core.engine.SpeechRecognitionEngine
 import com.example.core.model.EngineRuntimeState
 import com.example.core.model.HelperModelRole
-import com.example.core.model.InstalledModelPack
 import com.example.core.model.PerformanceProfile
 import com.example.core.model.SupportedLanguages
 import com.example.core.model.TranscriptSegment
-import com.example.data.local.InstalledPackDao
-import kotlinx.coroutines.CoroutineDispatcher
+import com.example.models.ModelPackManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.min
 
-/**
- * TinyASR offline speech recognition engine backed by native ARM64 JNI calls,
- * TinyLID language identification, Silero VAD, and sentence-level pause segmentation.
- *
- * Strictly honest: if libtinyasr_jni.so or required .tzf / helper models are missing,
- * returns EngineRuntimeState / RecognitionOutcome.Unavailable without fabricating transcripts.
- */
-@OptIn(ExperimentalCoroutinesApi::class)
 class TinyAsrSpeechEngine(
-    private val installedPackDao: InstalledPackDao,
-    private val inferenceDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val packManager: ModelPackManager
 ) : SpeechRecognitionEngine {
 
-    companion object {
-        private const val UNCERTAINTY_THRESHOLD = 0.65f
-        private const val SAMPLE_RATE = 16_000
-    }
-
     override val engineId: String = "tinyasr_int4"
-    override val displayName: String = "Telegram TinyASR INT4 (Offline)"
+    override val displayName: String = "Telegram TinyASR ARM64 INT4"
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val mutex = Mutex()
 
     private val _runtimeState = MutableStateFlow<EngineRuntimeState>(
-        if (TinyAsrNativeBridge.isNativeLoaded) {
-            EngineRuntimeState.HelperModelsMissing(listOf(HelperModelRole.SILERO_VAD, HelperModelRole.TINYLID))
+        if (TinyAsrNativeBridge.isNativeAvailable()) {
+            EngineRuntimeState.HelperModelsMissing(listOf(HelperModelRole.SILERO_VAD))
         } else {
-            EngineRuntimeState.NativeLibraryMissing(
-                "libtinyasr_jni.so is not bundled yet. Build ARM64 TinyASR via native/build_tinyasr_android.sh."
-            )
+            EngineRuntimeState.NativeLibraryMissing(TinyAsrNativeBridge.loadFailureReason())
         }
     )
     override val runtimeState: StateFlow<EngineRuntimeState> = _runtimeState.asStateFlow()
 
-    private val loadedPackHandles = ConcurrentHashMap<String, Long>()
+    private var loadedAsrKey: String = ""
+    private var loadedModelsHandle: Long = 0L
+    private var loadedLidKey: String = ""
     private var loadedLidHandle: Long = 0L
 
     override suspend fun refreshStatus(requiredInputLanguages: List<String>) {
-        if (!TinyAsrNativeBridge.isNativeLoaded) {
+        if (!TinyAsrNativeBridge.isNativeAvailable()) {
             _runtimeState.value = EngineRuntimeState.NativeLibraryMissing(
-                "ARM64 native library libtinyasr_jni.so not compiled into APK yet. See Native Setup Guide."
+                TinyAsrNativeBridge.loadFailureReason()
             )
             return
         }
 
-        val packs = installedPackDao.getAllPacksOnce().map { it.toDomain() }.filter { it.isValid && File(it.localFilePath).exists() }
+        val vadFile = packManager.getHelperFile(HelperModelRole.SILERO_VAD)
+        val lidFile = packManager.getHelperFile(HelperModelRole.TINYLID)
         val missingHelpers = buildList {
-            if (packs.none { it.helperRole == HelperModelRole.SILERO_VAD }) add(HelperModelRole.SILERO_VAD)
-            if (requiredInputLanguages.size > 1 && packs.none { it.helperRole == HelperModelRole.TINYLID }) {
+            if (vadFile == null) add(HelperModelRole.SILERO_VAD)
+            if (requiredInputLanguages.size > 1 && lidFile == null) {
                 add(HelperModelRole.TINYLID)
             }
         }
+        if (missingHelpers.isNotEmpty() && vadFile == null) {
+            _runtimeState.value = EngineRuntimeState.HelperModelsMissing(missingHelpers)
+            return
+        }
+
+        val normalizedInputs = requiredInputLanguages
+            .map(SupportedLanguages::normalizeCode)
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val missingLangs = mutableListOf<String>()
+        for (lang in normalizedInputs) {
+            if (packManager.findSpeechPackForLanguage(lang) == null) {
+                missingLangs.add(lang)
+            }
+        }
+        if (missingLangs.isNotEmpty()) {
+            _runtimeState.value = EngineRuntimeState.SpeechPacksMissing(missingLangs)
+            return
+        }
+
         if (missingHelpers.isNotEmpty()) {
             _runtimeState.value = EngineRuntimeState.HelperModelsMissing(missingHelpers)
             return
         }
 
-        val coveredLangs = packs.filter { !it.isHelper }.flatMap { it.languages }.toSet()
-        val missingLangs = requiredInputLanguages
-            .map { SupportedLanguages.normalizeCode(it) }
-            .filter { it !in coveredLangs }
-
-        _runtimeState.value = if (missingLangs.isNotEmpty()) {
-            EngineRuntimeState.SpeechPacksMissing(missingLangs)
-        } else {
-            EngineRuntimeState.Ready
-        }
+        _runtimeState.value = EngineRuntimeState.Ready
     }
 
     override suspend fun detectLanguage(
         pcm16k: FloatArray,
         candidateLanguages: List<String>
-    ): LanguageDetectionResult? = withContext(inferenceDispatcher) {
-        val candidates = candidateLanguages.map { SupportedLanguages.normalizeCode(it) }.distinct()
-        if (candidates.size == 1) {
-            return@withContext LanguageDetectionResult(candidates.first(), 1.0f, isUncertain = false)
+    ): LanguageDetectionResult? = withContext(Dispatchers.IO) {
+        if (!TinyAsrNativeBridge.isNativeAvailable() || pcm16k.isEmpty()) return@withContext null
+        val normalized = candidateLanguages.map(SupportedLanguages::normalizeCode).filter { it.isNotEmpty() }.distinct()
+        if (normalized.isEmpty()) return@withContext null
+        if (normalized.size == 1) {
+            return@withContext LanguageDetectionResult(normalized.first(), 1.0f, false)
         }
-        if (!TinyAsrNativeBridge.isNativeLoaded || pcm16k.isEmpty()) return@withContext null
 
-        val packs = installedPackDao.getAllPacksOnce().map { it.toDomain() }.filter { it.isValid }
-        val lidPack = packs.firstOrNull { it.helperRole == HelperModelRole.TINYLID } ?: return@withContext null
+        mutex.withLock {
+            val lidFile = packManager.getHelperFile(HelperModelRole.TINYLID) ?: return@withLock null
+            val vadFile = packManager.getHelperFile(HelperModelRole.SILERO_VAD)
+            val key = "${lidFile.absolutePath}|${vadFile?.absolutePath.orEmpty()}"
+            if (loadedLidHandle == 0L || loadedLidKey != key) {
+                if (loadedLidHandle != 0L) TinyAsrNativeBridge.freeLid(loadedLidHandle)
+                loadedLidHandle = TinyAsrNativeBridge.loadLid(lidFile.absolutePath, vadFile?.absolutePath, 2)
+                loadedLidKey = if (loadedLidHandle != 0L) key else ""
+            }
+            if (loadedLidHandle == 0L) return@withLock null
 
-        if (loadedLidHandle == 0L) {
-            loadedLidHandle = TinyAsrNativeBridge.nativeLoadLid(lidPack.localFilePath)
-        }
-        if (loadedLidHandle == 0L) return@withContext null
-
-        val rawJson = TinyAsrNativeBridge.nativeDetectLanguage(
-            loadedLidHandle,
-            pcm16k,
-            candidates.joinToString(",")
-        ) ?: return@withContext null
-
-        runCatching {
-            val obj = Json.parseToJsonElement(rawJson).jsonObject
-            val langRaw = obj["lang"]?.jsonPrimitive?.contentOrNull ?: candidates.first()
-            val lang = SupportedLanguages.normalizeCode(langRaw)
-            val conf = obj["confidence"]?.jsonPrimitive?.floatOrNull ?: 0f
-            LanguageDetectionResult(
-                languageCode = lang,
-                confidence = conf,
-                isUncertain = conf < UNCERTAINTY_THRESHOLD
+            val raw = TinyAsrNativeBridge.detectLanguage(
+                loadedLidHandle,
+                pcm16k,
+                normalized.joinToString(",")
             )
-        }.getOrNull()
+            if (raw.isBlank()) {
+                return@withLock LanguageDetectionResult(normalized.first(), 0.25f, true)
+            }
+            runCatching {
+                val obj = json.parseToJsonElement(raw).jsonObject
+                val code = SupportedLanguages.normalizeCode(
+                    obj["code"]?.jsonPrimitive?.contentOrNull?.ifBlank { normalized.first() } ?: normalized.first()
+                )
+                val conf = obj["confidence"]?.jsonPrimitive?.floatOrNull ?: 0.5f
+                LanguageDetectionResult(
+                    languageCode = code,
+                    confidence = conf,
+                    isUncertain = conf < 0.55f
+                )
+            }.getOrNull()
+        }
     }
 
     override suspend fun transcribeUtterance(
@@ -140,88 +144,91 @@ class TinyAsrSpeechEngine(
         startMs: Long,
         endMs: Long,
         profile: PerformanceProfile
-    ): RecognitionOutcome = withContext(inferenceDispatcher) {
-        if (!TinyAsrNativeBridge.isNativeLoaded) {
-            val msg = "Native TinyASR runtime (libtinyasr_jni.so) is not bundled in this build."
+    ): RecognitionOutcome = withContext(Dispatchers.IO) {
+        if (!TinyAsrNativeBridge.isNativeAvailable()) {
+            val msg = TinyAsrNativeBridge.loadFailureReason()
             _runtimeState.value = EngineRuntimeState.NativeLibraryMissing(msg)
             return@withContext RecognitionOutcome.Unavailable(_runtimeState.value, msg)
         }
-
-        val packs = installedPackDao.getAllPacksOnce()
-            .map { it.toDomain() }
-            .filter { it.isValid && File(it.localFilePath).exists() }
-
-        val vadPack = packs.firstOrNull { it.helperRole == HelperModelRole.SILERO_VAD }
-        if (vadPack == null) {
-            val state = EngineRuntimeState.HelperModelsMissing(listOf(HelperModelRole.SILERO_VAD))
-            _runtimeState.value = state
-            return@withContext RecognitionOutcome.Unavailable(state, "Missing Silero VAD helper model.")
+        if (pcm16k.isEmpty()) {
+            return@withContext RecognitionOutcome.Failure("Empty audio chunk")
         }
 
-        val parPack = packs.firstOrNull { it.helperRole == HelperModelRole.TINYPAR }
+        val normalizedCandidates = candidateLanguages
+            .map(SupportedLanguages::normalizeCode)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { listOf("en") }
 
-        val detection = if (forcedLanguageCode != null) {
+        val detection = if (!forcedLanguageCode.isNullOrBlank()) {
             LanguageDetectionResult(SupportedLanguages.normalizeCode(forcedLanguageCode), 1.0f, false)
         } else {
-            detectLanguage(pcm16k, candidateLanguages)
+            detectLanguage(pcm16k, normalizedCandidates)
                 ?: LanguageDetectionResult(
-                    languageCode = SupportedLanguages.normalizeCode(candidateLanguages.firstOrNull() ?: "en"),
-                    confidence = 0.4f,
-                    isUncertain = true
+                    languageCode = normalizedCandidates.first(),
+                    confidence = if (normalizedCandidates.size == 1) 1.0f else 0.4f,
+                    isUncertain = normalizedCandidates.size > 1
                 )
         }
 
-        val speechPack = findPackForLanguage(packs, detection.languageCode)
-        if (speechPack == null) {
-            val state = EngineRuntimeState.SpeechPacksMissing(listOf(detection.languageCode))
-            _runtimeState.value = state
-            return@withContext RecognitionOutcome.Unavailable(
-                state,
-                "No installed .tzf pack covers '${SupportedLanguages.displayLabel(detection.languageCode)}'."
-            )
-        }
-
-        val modelHandle = getOrLoadModelHandle(speechPack, vadPack, parPack)
-        if (modelHandle == 0L) {
-            return@withContext RecognitionOutcome.Failure("Failed loading ${speechPack.name} into native TinyASR.")
-        }
-
-        val sessionHandle = TinyAsrNativeBridge.nativeCreateSession(
-            modelHandle,
-            detection.languageCode,
-            profile.inferenceThreads
-        )
-        if (sessionHandle == 0L) {
-            return@withContext RecognitionOutcome.Failure(
-                "Could not open TinyASR session for '${detection.languageCode}'."
-            )
-        }
-
-        try {
-            val chunkSize = SAMPLE_RATE / 2 // 500 ms chunks
-            val transcriptParts = StringBuilder()
-            var offset = 0
-            while (offset < pcm16k.size) {
-                val count = min(chunkSize, pcm16k.size - offset)
-                val slice = pcm16k.copyOfRange(offset, offset + count)
-                val json = TinyAsrNativeBridge.nativePushSessionPcm(sessionHandle, slice)
-                extractTextFromTinyAsrEvents(json)?.let { if (it.isNotBlank()) transcriptParts.append(it).append(' ') }
-                offset += count
+        mutex.withLock {
+            val handlePair = ensureModelsHandleLocked(
+                langCode = detection.languageCode,
+                threads = profile.inferenceThreads
+            ).getOrElse { err ->
+                refreshStatus(normalizedCandidates)
+                return@withLock RecognitionOutcome.Unavailable(
+                    _runtimeState.value,
+                    err.message ?: "Required TinyASR model missing"
+                )
             }
-            val finalJson = TinyAsrNativeBridge.nativeFinishSession(sessionHandle)
-            val finalText = extractTextFromTinyAsrEvents(finalJson)
-                ?: transcriptParts.toString().trim()
 
-            RecognitionOutcome.Success(
-                text = finalText.trim(),
-                detectedLanguageCode = detection.languageCode,
-                confidence = detection.confidence,
-                isLanguageUncertain = detection.isUncertain,
-                startMs = startMs,
-                endMs = endMs
+            val modelsHandle = handlePair.first
+            val exactLang = handlePair.second
+            val fileHandle = TinyAsrNativeBridge.fileNew(
+                handle = modelsHandle,
+                lang = exactLang,
+                beam = if (profile == PerformanceProfile.BATTERY_SAVER) 1 else 4
             )
-        } finally {
-            TinyAsrNativeBridge.nativeFreeSession(sessionHandle)
+            if (fileHandle == 0L) {
+                val err = TinyAsrNativeBridge.lastError().ifBlank { "tinyasr_file_new failed" }
+                return@withLock RecognitionOutcome.Failure(err)
+            }
+
+            try {
+                val sb = StringBuilder()
+                val step = 16_000
+                var offset = 0
+                while (offset < pcm16k.size) {
+                    val end = minOf(offset + step, pcm16k.size)
+                    TinyAsrNativeBridge.filePush(fileHandle, pcm16k.copyOfRange(offset, end))
+                    drainFileChunks(fileHandle) { piece ->
+                        if (sb.isNotEmpty() && !sb.endsWith("\n") && !sb.endsWith(" ")) {
+                            sb.append(' ')
+                        }
+                        sb.append(piece.text)
+                    }
+                    offset = end
+                }
+                TinyAsrNativeBridge.fileFinish(fileHandle)
+                drainFileChunks(fileHandle) { piece ->
+                    if (sb.isNotEmpty() && !sb.endsWith("\n") && !sb.endsWith(" ")) {
+                        sb.append(' ')
+                    }
+                    sb.append(piece.text)
+                }
+
+                RecognitionOutcome.Success(
+                    text = sb.toString().trim(),
+                    detectedLanguageCode = exactLang,
+                    confidence = detection.confidence,
+                    isLanguageUncertain = detection.isUncertain,
+                    startMs = startMs,
+                    endMs = endMs
+                )
+            } finally {
+                TinyAsrNativeBridge.fileFree(fileHandle)
+            }
         }
     }
 
@@ -230,167 +237,175 @@ class TinyAsrSpeechEngine(
         candidateLanguages: List<String>,
         profile: PerformanceProfile,
         onProgress: (Float) -> Unit
-    ): Result<List<TranscriptSegment>> = withContext(inferenceDispatcher) {
-        if (!TinyAsrNativeBridge.isNativeLoaded) {
+    ): Result<List<TranscriptSegment>> = withContext(Dispatchers.IO) {
+        if (!TinyAsrNativeBridge.isNativeAvailable()) {
             return@withContext Result.failure(
-                IllegalStateException("Native TinyASR runtime (libtinyasr_jni.so) is not bundled yet. Open Native Setup Guide to compile ARM64 JNI.")
+                IllegalStateException(TinyAsrNativeBridge.loadFailureReason())
             )
         }
-        val packs = installedPackDao.getAllPacksOnce()
-            .map { it.toDomain() }
-            .filter { it.isValid && File(it.localFilePath).exists() }
-        val vadPack = packs.firstOrNull { it.helperRole == HelperModelRole.SILERO_VAD }
-            ?: return@withContext Result.failure(IllegalStateException("Missing silero_vad.onnx helper model."))
+        if (pcm16k.isEmpty()) return@withContext Result.success(emptyList())
 
-        // Sentence-level segmentation over energy pauses so multi-language files segment cleanly
-        val windows = segmentAudioByPause(pcm16k, profile.vadSilenceMs)
-        val results = mutableListOf<TranscriptSegment>()
-        if (windows.isEmpty()) return@withContext Result.success(emptyList())
+        val normalizedCandidates = candidateLanguages
+            .map(SupportedLanguages::normalizeCode)
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { listOf("en") }
 
-        windows.forEachIndexed { index, (startSample, endSample) ->
-            val slice = pcm16k.copyOfRange(startSample, endSample)
-            val startMs = (startSample * 1000L) / SAMPLE_RATE
-            val endMs = (endSample * 1000L) / SAMPLE_RATE
+        val detection = detectLanguage(pcm16k, normalizedCandidates)
+            ?: LanguageDetectionResult(
+                languageCode = normalizedCandidates.first(),
+                confidence = if (normalizedCandidates.size == 1) 1.0f else 0.4f,
+                isUncertain = normalizedCandidates.size > 1
+            )
 
-            val detection = detectLanguage(slice, candidateLanguages)
-                ?: LanguageDetectionResult(
-                    SupportedLanguages.normalizeCode(candidateLanguages.firstOrNull() ?: "en"),
-                    0.45f,
-                    true
-                )
-            val pack = findPackForLanguage(packs, detection.languageCode)
-                ?: return@withContext Result.failure(
-                    IllegalStateException("Missing .tzf pack for ${SupportedLanguages.displayLabel(detection.languageCode)}")
-                )
-            val modelHandle = getOrLoadModelHandle(pack, vadPack, null)
-            if (modelHandle == 0L) {
-                return@withContext Result.failure(IllegalStateException("Failed loading ${pack.name}"))
-            }
+        mutex.withLock {
+            val handlePair = ensureModelsHandleLocked(
+                langCode = detection.languageCode,
+                threads = profile.inferenceThreads
+            ).getOrElse { return@withLock Result.failure(it) }
 
-            val fileHandle = TinyAsrNativeBridge.nativeCreateFileSession(
-                modelHandle,
-                detection.languageCode,
-                profile.inferenceThreads
+            val modelsHandle = handlePair.first
+            val exactLang = handlePair.second
+            val fileHandle = TinyAsrNativeBridge.fileNew(
+                handle = modelsHandle,
+                lang = exactLang,
+                beam = if (profile == PerformanceProfile.BATTERY_SAVER) 1 else 4
             )
             if (fileHandle == 0L) {
-                return@withContext Result.failure(IllegalStateException("Failed creating file session for ${detection.languageCode}"))
+                return@withLock Result.failure(
+                    IllegalStateException(TinyAsrNativeBridge.lastError().ifBlank { "tinyasr_file_new failed" })
+                )
             }
+
             try {
-                TinyAsrNativeBridge.nativePushFilePcm(fileHandle, slice)
-                val segJson = TinyAsrNativeBridge.nativeNextFileSegment(fileHandle)
-                val finJson = TinyAsrNativeBridge.nativeFinishFileSession(fileHandle)
-                val text = extractTextFromTinyAsrEvents(finJson)
-                    ?: extractTextFromTinyAsrEvents(segJson)
-                    ?: ""
-                if (text.isNotBlank()) {
+                val results = mutableListOf<TranscriptSegment>()
+                val step = 16_000
+                var offset = 0
+                while (offset < pcm16k.size) {
+                    val end = minOf(offset + step, pcm16k.size)
+                    TinyAsrNativeBridge.filePush(fileHandle, pcm16k.copyOfRange(offset, end))
+                    drainFileChunks(fileHandle) { piece ->
+                        results.add(
+                            TranscriptSegment(
+                                id = UUID.randomUUID().toString(),
+                                startMs = piece.startMs,
+                                endMs = piece.endMs,
+                                detectedLanguageCode = exactLang,
+                                languageConfidence = detection.confidence,
+                                isLanguageUncertain = detection.isUncertain,
+                                originalText = piece.text
+                            )
+                        )
+                    }
+                    offset = end
+                    onProgress(offset.toFloat() / pcm16k.size.toFloat())
+                }
+                TinyAsrNativeBridge.fileFinish(fileHandle)
+                drainFileChunks(fileHandle) { piece ->
                     results.add(
                         TranscriptSegment(
                             id = UUID.randomUUID().toString(),
-                            startMs = startMs,
-                            endMs = endMs,
-                            detectedLanguageCode = detection.languageCode,
+                            startMs = piece.startMs,
+                            endMs = piece.endMs,
+                            detectedLanguageCode = exactLang,
                             languageConfidence = detection.confidence,
                             isLanguageUncertain = detection.isUncertain,
-                            originalText = text.trim()
+                            originalText = piece.text
                         )
                     )
                 }
+                onProgress(1f)
+                Result.success(results)
             } finally {
-                TinyAsrNativeBridge.nativeFreeFileSession(fileHandle)
+                TinyAsrNativeBridge.fileFree(fileHandle)
             }
-            onProgress((index + 1).toFloat() / windows.size.toFloat())
         }
-        Result.success(results)
     }
 
-    private fun getOrLoadModelHandle(
-        speechPack: InstalledModelPack,
-        vadPack: InstalledModelPack,
-        parPack: InstalledModelPack?
-    ): Long {
-        val existing = loadedPackHandles[speechPack.packId]
-        if (existing != null && existing != 0L) return existing
-        val handle = TinyAsrNativeBridge.nativeLoadModels(
-            asrPath = speechPack.localFilePath,
-            vadPath = vadPack.localFilePath,
-            parPath = parPack?.localFilePath
+    private suspend fun ensureModelsHandleLocked(
+        langCode: String,
+        threads: Int
+    ): Result<Pair<Long, String>> {
+        val vadFile = packManager.getHelperFile(HelperModelRole.SILERO_VAD)
+            ?: return Result.failure(
+                IllegalStateException("Silero VAD (silero_vad.onnx) is missing. Download it in Model Manager.")
+            )
+        val pack = packManager.findSpeechPackForLanguage(langCode)
+            ?: return Result.failure(
+                IllegalStateException("No installed TinyASR pack covers '$langCode'. Download it in Model Manager.")
+            )
+        val paraFile = packManager.getHelperFile(HelperModelRole.TINYPAR)
+        val key = "${pack.localFilePath}|${vadFile.absolutePath}|${paraFile?.absolutePath.orEmpty()}|$threads"
+
+        if (loadedModelsHandle != 0L && loadedAsrKey == key) {
+            val exact = resolvePackLangCode(loadedModelsHandle, langCode)
+            return Result.success(loadedModelsHandle to exact)
+        }
+
+        if (loadedModelsHandle != 0L) {
+            TinyAsrNativeBridge.freeModels(loadedModelsHandle)
+            loadedModelsHandle = 0L
+            loadedAsrKey = ""
+        }
+
+        val handle = TinyAsrNativeBridge.loadModels(
+            asrPath = pack.localFilePath,
+            vadPath = vadFile.absolutePath,
+            paraPath = paraFile?.absolutePath,
+            threads = threads
         )
-        if (handle != 0L) {
-            loadedPackHandles[speechPack.packId] = handle
+        if (handle == 0L) {
+            val err = TinyAsrNativeBridge.lastError().ifBlank { "tinyasr_load_file returned NULL" }
+            return Result.failure(IllegalStateException("Failed loading ${pack.name}: $err"))
         }
-        return handle
+        loadedModelsHandle = handle
+        loadedAsrKey = key
+        return Result.success(handle to resolvePackLangCode(handle, langCode))
     }
 
-    private fun findPackForLanguage(packs: List<InstalledModelPack>, langCode: String): InstalledModelPack? {
-        val norm = SupportedLanguages.normalizeCode(langCode)
-        return packs.firstOrNull { !it.isHelper && norm in it.languages }
+    private fun resolvePackLangCode(modelsHandle: Long, requested: String): String {
+        val modelLangs = TinyAsrNativeBridge.modelLanguages(modelsHandle)
+        if (modelLangs.isEmpty()) return SupportedLanguages.normalizeCode(requested)
+        val normReq = SupportedLanguages.normalizeCode(requested)
+        modelLangs.firstOrNull { it.equals(normReq, ignoreCase = true) }?.let { return it }
+        val baseReq = SupportedLanguages.baseLanguageCode(normReq)
+        modelLangs.firstOrNull { SupportedLanguages.baseLanguageCode(it) == baseReq }?.let { return it }
+        return modelLangs.first()
     }
 
-    private fun extractTextFromTinyAsrEvents(jsonStr: String?): String? {
-        if (jsonStr.isNullOrBlank()) return null
-        val trimmed = jsonStr.trim()
-        return runCatching {
-            val el = Json.parseToJsonElement(trimmed)
-            when (el) {
-                is JsonArray -> el.mapNotNull { item ->
-                    (item as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                }.joinToString(" ").trim()
-                is JsonObject -> el["text"]?.jsonPrimitive?.contentOrNull?.trim()
-                else -> trimmed
-            }
-        }.getOrElse { trimmed }
-    }
+    private data class FilePiece(val text: String, val startMs: Long, val endMs: Long)
 
-    private fun segmentAudioByPause(pcm: FloatArray, silenceMs: Long): List<Pair<Int, Int>> {
-        if (pcm.isEmpty()) return emptyList()
-        val windowSamples = SAMPLE_RATE / 10 // 100 ms
-        val silenceWindowsNeeded = (silenceMs / 100L).toInt().coerceAtLeast(3)
-        val segments = mutableListOf<Pair<Int, Int>>()
-        var segStart = -1
-        var silentCount = 0
-
-        var i = 0
-        while (i < pcm.size) {
-            val end = min(pcm.size, i + windowSamples)
-            var sum = 0.0
-            for (k in i until end) {
-                sum += pcm[k] * pcm[k]
+    private inline fun drainFileChunks(fileHandle: Long, onPiece: (FilePiece) -> Unit) {
+        while (true) {
+            val nextJson = TinyAsrNativeBridge.fileNext(fileHandle) ?: break
+            val arr = runCatching { json.parseToJsonElement(nextJson).jsonArray }.getOrNull() ?: continue
+            for (el in arr) {
+                val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
+                val text = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (text.isEmpty()) continue
+                val startSec = obj["start"]?.jsonPrimitive?.floatOrNull ?: 0f
+                val endSec = obj["end"]?.jsonPrimitive?.floatOrNull ?: (startSec + 0.5f)
+                onPiece(
+                    FilePiece(
+                        text = text,
+                        startMs = (startSec * 1000f).toLong().coerceAtLeast(0L),
+                        endMs = (endSec * 1000f).toLong().coerceAtLeast(500L)
+                    )
+                )
             }
-            val rms = kotlin.math.sqrt(sum / (end - i).coerceAtLeast(1))
-            if (rms >= 0.015) {
-                if (segStart < 0) segStart = i
-                silentCount = 0
-            } else if (segStart >= 0) {
-                silentCount++
-                if (silentCount >= silenceWindowsNeeded) {
-                    if (i - segStart >= SAMPLE_RATE / 3) {
-                        segments.add(segStart to i)
-                    }
-                    segStart = -1
-                    silentCount = 0
-                }
-            }
-            i += windowSamples
         }
-        if (segStart >= 0 && pcm.size - segStart >= SAMPLE_RATE / 4) {
-            segments.add(segStart to pcm.size)
-        }
-        if (segments.isEmpty() && pcm.size >= SAMPLE_RATE / 4) {
-            segments.add(0 to pcm.size)
-        }
-        return segments
     }
 
     override fun release() {
-        loadedPackHandles.values.forEach { handle ->
-            if (handle != 0L && TinyAsrNativeBridge.isNativeLoaded) {
-                TinyAsrNativeBridge.nativeFreeModels(handle)
-            }
+        if (loadedModelsHandle != 0L) {
+            TinyAsrNativeBridge.freeModels(loadedModelsHandle)
+            loadedModelsHandle = 0L
+            loadedAsrKey = ""
         }
-        loadedPackHandles.clear()
-        if (loadedLidHandle != 0L && TinyAsrNativeBridge.isNativeLoaded) {
-            TinyAsrNativeBridge.nativeFreeLid(loadedLidHandle)
+        if (loadedLidHandle != 0L) {
+            TinyAsrNativeBridge.freeLid(loadedLidHandle)
             loadedLidHandle = 0L
+            loadedLidKey = ""
         }
     }
 }

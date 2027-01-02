@@ -6,9 +6,12 @@ import com.example.core.engine.AudioCaptureEngine
 import com.example.core.engine.RecognitionOutcome
 import com.example.core.engine.SpeechRecognitionEngine
 import com.example.core.engine.TranslationEngine
+import com.example.core.model.EngineRuntimeState
+import com.example.core.model.FloatingMicMode
 import com.example.core.model.TranscriptSegment
 import com.example.data.local.HistoryEntity
 import com.example.data.local.SettingsRepository
+import com.example.data.local.UserSettings
 import com.example.data.local.VoxBridgeDatabase
 import com.example.engine.mlkit.MlKitTranslationEngine
 import com.example.engine.tinyasr.TinyAsrManifestRepository
@@ -34,30 +37,23 @@ data class VoicePipelineState(
 )
 
 class VoicePipelineCoordinator(
+    private val settingsRepository: SettingsRepository,
     private val audioCaptureEngine: AudioCaptureEngine,
     private val speechEngine: SpeechRecognitionEngine,
     private val translationEngine: TranslationEngine,
-    private val settingsRepository: SettingsRepository,
     private val imeTextBridge: ImeTextBridge,
     private val database: VoxBridgeDatabase
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var insertIntoImeOnFinalize = false
 
     private val _state = MutableStateFlow(VoicePipelineState())
     val state: StateFlow<VoicePipelineState> = _state.asStateFlow()
 
-    private var activeInsertViaIme = false
-    private var activeFromOverlay = false
-
     init {
         scope.launch {
-            audioCaptureEngine.isCapturing.collect { capturing ->
-                _state.update { it.copy(isListening = capturing) }
-            }
-        }
-        scope.launch {
             audioCaptureEngine.utterances.collect { utterance ->
-                processCapturedUtterance(
+                processUtterance(
                     pcm16k = utterance.pcm16k,
                     startMs = utterance.startMs,
                     endMs = utterance.endMs
@@ -66,34 +62,71 @@ class VoicePipelineCoordinator(
         }
     }
 
-    fun toggleVoiceTyping(insertIntoIme: Boolean, fromOverlay: Boolean = false) {
+    fun toggleVoiceTyping(insertIntoIme: Boolean) {
         if (audioCaptureEngine.isCapturing.value) {
-            audioCaptureEngine.stopCapture()
-            return
+            stopVoiceTyping()
+        } else {
+            startVoiceTyping(insertIntoIme)
         }
-        startVoiceTyping(insertIntoIme, fromOverlay)
     }
 
-    fun startVoiceTyping(insertIntoIme: Boolean, fromOverlay: Boolean = false) {
-        activeInsertViaIme = insertIntoIme
-        activeFromOverlay = fromOverlay
+    fun startVoiceTyping(insertIntoIme: Boolean) {
         scope.launch {
             val settings = settingsRepository.settings.first()
             speechEngine.refreshStatus(settings.selectedInputLanguages)
-            val res = audioCaptureEngine.startCapture(
+            val rtState = speechEngine.runtimeState.value
+            if (rtState !is EngineRuntimeState.Ready) {
+                val msg = when (rtState) {
+                    is EngineRuntimeState.NativeLibraryMissing ->
+                        "Native TinyASR unavailable: ${rtState.reason}"
+                    is EngineRuntimeState.HelperModelsMissing ->
+                        "Missing helper model: ${rtState.missingHelpers.joinToString { it.displayName }}"
+                    is EngineRuntimeState.SpeechPacksMissing ->
+                        "Missing speech pack for: ${rtState.missingLanguages.joinToString { it.uppercase() }}"
+                    is EngineRuntimeState.Error -> rtState.message
+                    EngineRuntimeState.Ready -> ""
+                }
+                _state.update { it.copy(isListening = false, lastMessage = msg) }
+                imeTextBridge.publishPreviewOnly("", msg)
+                return@launch
+            }
+
+            insertIntoImeOnFinalize = insertIntoIme
+            val captureRes = audioCaptureEngine.startCapture(
                 scope = scope,
                 vadSilenceMs = settings.performanceProfile.vadSilenceMs
             )
-            res.onFailure { err ->
+            if (captureRes.isFailure) {
                 _state.update {
-                    it.copy(lastMessage = err.message ?: "Microphone capture could not start.")
+                    it.copy(
+                        isListening = false,
+                        lastMessage = captureRes.exceptionOrNull()?.message ?: "Microphone capture failed"
+                    )
                 }
+            } else {
+                _state.update { it.copy(isListening = true, lastMessage = null) }
             }
         }
     }
 
     fun stopVoiceTyping() {
         audioCaptureEngine.stopCapture()
+        _state.update { it.copy(isListening = false) }
+    }
+
+    fun cancelVoiceTyping() {
+        insertIntoImeOnFinalize = false
+        audioCaptureEngine.stopCapture()
+        _state.update { it.copy(isListening = false, isProcessing = false, lastMessage = "Cancelled") }
+    }
+
+    fun clearStatusMessage() {
+        _state.update { it.copy(lastMessage = null) }
+    }
+
+    fun clearSegments() {
+        _state.update { it.copy(segments = emptyList(), lastMessage = null) }
+        imeTextBridge.clearPreview()
     }
 
     fun addManualOrEditedSegment(
@@ -113,11 +146,12 @@ class VoicePipelineCoordinator(
                 startMs = 0L,
                 endMs = 1500L,
                 detectedLanguageCode = sourceLang,
-                languageConfidence = 1f,
+                languageConfidence = 1.0f,
                 isLanguageUncertain = false,
                 originalText = clean,
                 translatedText = translated,
-                targetLanguageCode = targetLang
+                targetLanguageCode = if (translateNow) targetLang else "",
+                wasManuallyCorrected = true
             )
             _state.update { it.copy(segments = it.segments + seg, lastMessage = null) }
         }
@@ -132,8 +166,7 @@ class VoicePipelineCoordinator(
     ) {
         scope.launch {
             val translated = if (translateEnabled) {
-                translationEngine.translate(newOriginalText, newLanguageCode, targetLang)
-                    .getOrElse { "" }
+                translationEngine.translate(newOriginalText, newLanguageCode, targetLang).getOrElse { "" }
             } else ""
             _state.update { current ->
                 current.copy(
@@ -145,7 +178,7 @@ class VoicePipelineCoordinator(
                                 isLanguageUncertain = false,
                                 wasManuallyCorrected = true,
                                 translatedText = translated,
-                                targetLanguageCode = targetLang
+                                targetLanguageCode = if (translateEnabled) targetLang else ""
                             )
                         } else seg
                     }
@@ -156,160 +189,118 @@ class VoicePipelineCoordinator(
 
     fun translateAllSegments(targetLang: String) {
         scope.launch {
-            val current = _state.value.segments
-            if (current.isEmpty()) return@launch
             _state.update { it.copy(isProcessing = true) }
-            val updated = current.map { seg ->
-                val result = translationEngine.translate(
-                    seg.originalText,
-                    seg.detectedLanguageCode,
-                    targetLang
-                )
-                seg.copy(
-                    translatedText = result.getOrElse { seg.translatedText },
-                    targetLanguageCode = targetLang
-                )
+            try {
+                val updated = _state.value.segments.map { seg ->
+                    val tr = translationEngine.translate(
+                        seg.originalText,
+                        seg.detectedLanguageCode,
+                        targetLang
+                    ).getOrElse { "" }
+                    seg.copy(translatedText = tr, targetLanguageCode = targetLang)
+                }
+                _state.update { it.copy(segments = updated, lastMessage = null) }
+            } finally {
+                _state.update { it.copy(isProcessing = false) }
             }
-            _state.update { it.copy(isProcessing = false, segments = updated) }
         }
     }
 
-    fun clearSegments() {
-        _state.update { it.copy(segments = emptyList(), lastMessage = null) }
-    }
-
-    fun clearStatusMessage() {
-        _state.update { it.copy(lastMessage = null) }
-    }
-
-    private suspend fun processCapturedUtterance(
-        pcm16k: FloatArray,
-        startMs: Long,
-        endMs: Long
-    ) {
-        val settings = settingsRepository.settings.first()
+    private suspend fun processUtterance(pcm16k: FloatArray, startMs: Long, endMs: Long) {
+        val settings: UserSettings = settingsRepository.settings.first()
         _state.update { it.copy(isProcessing = true) }
-        when (
-            val outcome = speechEngine.transcribeUtterance(
-                pcm16k = pcm16k,
-                candidateLanguages = settings.selectedInputLanguages,
-                startMs = startMs,
-                endMs = endMs,
-                profile = settings.performanceProfile
-            )
-        ) {
-            is RecognitionOutcome.Success -> {
-                if (outcome.text.isBlank()) {
-                    _state.update { it.copy(isProcessing = false) }
-                    return
-                }
-                val translated = if (settings.enableTranslation) {
-                    translationEngine.translate(
-                        outcome.text,
-                        outcome.detectedLanguageCode,
-                        settings.fixedTargetLanguage
-                    ).getOrElse { "" }
-                } else ""
-
-                val segment = TranscriptSegment(
-                    id = UUID.randomUUID().toString(),
-                    startMs = outcome.startMs,
-                    endMs = outcome.endMs,
-                    detectedLanguageCode = outcome.detectedLanguageCode,
-                    languageConfidence = outcome.confidence,
-                    isLanguageUncertain = outcome.isLanguageUncertain,
-                    originalText = outcome.text,
-                    translatedText = translated,
-                    targetLanguageCode = settings.fixedTargetLanguage
+        try {
+            when (
+                val outcome = speechEngine.transcribeUtterance(
+                    pcm16k = pcm16k,
+                    candidateLanguages = settings.selectedInputLanguages,
+                    startMs = startMs,
+                    endMs = endMs,
+                    profile = settings.performanceProfile
                 )
-                _state.update {
-                    it.copy(
-                        isProcessing = false,
-                        segments = it.segments + segment,
-                        lastMessage = null
+            ) {
+                is RecognitionOutcome.Success -> {
+                    val original = outcome.text.trim()
+                    if (original.isEmpty()) return
+                    val translated = if (settings.enableTranslation) {
+                        translationEngine.translate(
+                            original,
+                            outcome.detectedLanguageCode,
+                            settings.fixedTargetLanguage
+                        ).getOrElse { "" }
+                    } else ""
+
+                    val segment = TranscriptSegment(
+                        id = UUID.randomUUID().toString(),
+                        startMs = outcome.startMs,
+                        endMs = outcome.endMs,
+                        detectedLanguageCode = outcome.detectedLanguageCode,
+                        languageConfidence = outcome.confidence,
+                        isLanguageUncertain = outcome.isLanguageUncertain,
+                        originalText = original,
+                        translatedText = translated,
+                        targetLanguageCode = if (settings.enableTranslation) settings.fixedTargetLanguage else ""
                     )
-                }
+                    _state.update { it.copy(segments = it.segments + segment, lastMessage = null) }
 
-                val textToOutput = if (settings.enableTranslation && translated.isNotBlank()) {
-                    translated
-                } else {
-                    outcome.text
-                }
-                val shouldInsert = if (activeFromOverlay) {
-                    settings.floatingMicMode == com.example.core.model.FloatingMicMode.DIRECT_IME &&
-                        settings.autoInsertViaIme
-                } else {
-                    activeInsertViaIme && settings.autoInsertViaIme
-                }
-
-                if (shouldInsert) {
-                    imeTextBridge.insertFinalText(textToOutput)
-                } else if (activeFromOverlay || activeInsertViaIme) {
-                    val outTag = if (settings.enableTranslation) {
-                        settings.fixedTargetLanguage.uppercase()
-                    } else "ORIG"
-                    imeTextBridge.publishPreviewOnly(
-                        rawText = textToOutput,
-                        note = "${outcome.detectedLanguageCode.uppercase()}→$outTag ready · Copy to paste (Gboard active)"
-                    )
-                }
-
-                if (settings.saveLocalHistory) {
-                    database.historyDao().insert(
-                        HistoryEntity(
-                            createdAtMillis = System.currentTimeMillis(),
-                            sourceType = "VOICE",
-                            inputLanguagesCsv = outcome.detectedLanguageCode,
-                            targetLanguageCode = settings.fixedTargetLanguage,
-                            originalText = outcome.text,
-                            translatedText = translated
+                    if (settings.saveLocalHistory) {
+                        database.historyDao().insert(
+                            HistoryEntity(
+                                createdAtMillis = System.currentTimeMillis(),
+                                sourceType = "VOICE",
+                                inputLanguagesCsv = outcome.detectedLanguageCode,
+                                targetLanguageCode = settings.fixedTargetLanguage,
+                                originalText = original,
+                                translatedText = translated
+                            )
                         )
-                    )
+                    }
+
+                    val outputText = translated.ifBlank { original }
+                    if (insertIntoImeOnFinalize &&
+                        settings.autoInsertViaIme &&
+                        settings.floatingMicMode == FloatingMicMode.DIRECT_IME
+                    ) {
+                        imeTextBridge.insertFinalText(outputText)
+                    } else {
+                        imeTextBridge.publishPreviewOnly(outputText)
+                    }
+                }
+                is RecognitionOutcome.Unavailable -> {
+                    _state.update { it.copy(lastMessage = outcome.message) }
+                    imeTextBridge.publishPreviewOnly("", outcome.message)
+                }
+                is RecognitionOutcome.Failure -> {
+                    _state.update { it.copy(lastMessage = outcome.message) }
                 }
             }
-            is RecognitionOutcome.Unavailable -> {
-                _state.update {
-                    it.copy(isProcessing = false, lastMessage = outcome.message)
-                }
-            }
-            is RecognitionOutcome.Failure -> {
-                _state.update {
-                    it.copy(isProcessing = false, lastMessage = outcome.message)
-                }
-            }
+        } finally {
+            _state.update { it.copy(isProcessing = false) }
         }
     }
 }
 
-class AppContainer(private val application: Application) {
-    val database: VoxBridgeDatabase by lazy { VoxBridgeDatabase.build(application) }
-    val settingsRepository: SettingsRepository by lazy { SettingsRepository(application) }
-    val manifestRepository: TinyAsrManifestRepository by lazy { TinyAsrManifestRepository() }
-    val modelPackManager: ModelPackManager by lazy {
-        ModelPackManager(application, database.installedPackDao(), manifestRepository)
-    }
-    val speechEngine: SpeechRecognitionEngine by lazy {
-        TinyAsrSpeechEngine(database.installedPackDao())
-    }
-    val translationEngine: TranslationEngine by lazy {
-        MlKitTranslationEngine()
-    }
-    val audioCaptureEngine: AudioCaptureEngine by lazy {
-        AndroidAudioRecordEngine()
-    }
-    val imeTextBridge: ImeTextBridge by lazy {
-        ImeTextBridge(application)
-    }
-    val voicePipeline: VoicePipelineCoordinator by lazy {
-        VoicePipelineCoordinator(
-            audioCaptureEngine = audioCaptureEngine,
-            speechEngine = speechEngine,
-            translationEngine = translationEngine,
-            settingsRepository = settingsRepository,
-            imeTextBridge = imeTextBridge,
-            database = database
-        )
-    }
+class AppContainer(application: Application) {
+    val database: VoxBridgeDatabase = VoxBridgeDatabase.build(application)
+    val settingsRepository: SettingsRepository = SettingsRepository(application)
+    val manifestRepository: TinyAsrManifestRepository = TinyAsrManifestRepository()
+    val modelPackManager: ModelPackManager = ModelPackManager(
+        context = application,
+        installedPackDao = database.installedPackDao(),
+        manifestRepository = manifestRepository
+    )
+    val speechEngine: SpeechRecognitionEngine = TinyAsrSpeechEngine(modelPackManager)
+    val translationEngine: TranslationEngine = MlKitTranslationEngine()
+    val audioCaptureEngine: AudioCaptureEngine = AndroidAudioRecordEngine()
+    val imeTextBridge: ImeTextBridge = ImeTextBridge(application)
+    val voicePipeline: VoicePipelineCoordinator = VoicePipelineCoordinator(
+        settingsRepository = settingsRepository,
+        audioCaptureEngine = audioCaptureEngine,
+        speechEngine = speechEngine,
+        translationEngine = translationEngine,
+        imeTextBridge = imeTextBridge,
+        database = database
+    )
 }
 
 class VoxBridgeApplication : Application() {

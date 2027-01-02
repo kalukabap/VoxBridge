@@ -1,5 +1,6 @@
 package com.example.overlay
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,8 +9,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -17,72 +23,67 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.VoxBridgeApplication
 import com.example.core.model.FloatingMicMode
 import com.example.core.model.SupportedLanguages
-import com.example.ime.WaveformStripView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 class FloatingMicOverlayService : Service() {
 
     companion object {
-        const val ACTION_START = "com.example.overlay.START"
-        const val ACTION_STOP = "com.example.overlay.STOP"
-        private const val CHANNEL_ID = "voxbridge_overlay_mic"
-        private const val NOTIFICATION_ID = 4102
+        const val CHANNEL_ID = "voxbridge_overlay_channel"
+        const val NOTIFICATION_ID = 4102
+        const val ACTION_START = "com.example.overlay.ACTION_START"
+        const val ACTION_STOP = "com.example.overlay.ACTION_STOP"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         fun start(context: Context) {
-            val intent = Intent(context, FloatingMicOverlayService::class.java).setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            val intent = Intent(context, FloatingMicOverlayService::class.java).apply {
+                action = ACTION_START
             }
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, FloatingMicOverlayService::class.java).setAction(ACTION_STOP)
-            )
+            context.stopService(Intent(context, FloatingMicOverlayService::class.java))
         }
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var windowManager: WindowManager? = null
-    private var pillView: View? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
+    private var overlayView: LinearLayout? = null
+    private var observeJob: Job? = null
 
-    private var micToggleBtn: Button? = null
-    private var modeBtn: Button? = null
-    private var centerCol: LinearLayout? = null
-    private var langLabel: TextView? = null
-    private var statusLabel: TextView? = null
-    private var previewRow: LinearLayout? = null
-    private var previewLabel: TextView? = null
+    private var micButton: Button? = null
+    private var modeButton: Button? = null
+    private var routeBadge: TextView? = null
+    private var waveformView: MiniWaveformView? = null
+    private var previewCard: LinearLayout? = null
+    private var previewTextView: TextView? = null
     private var insertBtn: Button? = null
-    private var waveformView: WaveformStripView? = null
-    private var currentMode: FloatingMicMode = FloatingMicMode.PREVIEW_COPY
+
+    private val container by lazy { (application as VoxBridgeApplication).container }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -93,18 +94,26 @@ class FloatingMicOverlayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            (application as VoxBridgeApplication).container.audioCaptureEngine.stopCapture()
             stopSelf()
             return START_NOT_STICKY
         }
-
-        startForeground(NOTIFICATION_ID, buildNotification())
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
 
-        if (pillView == null) {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        if (overlayView == null) {
             attachFloatingPill()
         }
         _isRunning.value = true
@@ -113,383 +122,338 @@ class FloatingMicOverlayService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachFloatingPill() {
-        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        windowManager = wm
-        val container = (application as VoxBridgeApplication).container
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EE0B1D2C"))
-                setStroke(dp(1), Color.parseColor("#2DD4BF"))
-                cornerRadius = dp(24).toFloat()
-            }
-            elevation = dp(8).toFloat()
-        }
-
-        val mainRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val toggleBtn = Button(this).apply {
-            text = "Mic"
-            textSize = 12f
-            isAllCaps = false
-            contentDescription = "Start or stop voice dictation"
-            setTextColor(Color.parseColor("#042F2E"))
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2DD4BF"))
-                cornerRadius = dp(24).toFloat()
-            }
-            setOnClickListener {
-                container.voicePipeline.toggleVoiceTyping(
-                    insertIntoIme = currentMode == FloatingMicMode.DIRECT_IME,
-                    fromOverlay = true
-                )
-            }
-        }
-        micToggleBtn = toggleBtn
-
-        val centerColumn = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
-            layoutParams = LinearLayout.LayoutParams(dp(146), ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        centerCol = centerColumn
-
-        val langText = TextView(this).apply {
-            text = "EN+HI+BN → ZH"
-            textSize = 11f
-            setTextColor(Color.parseColor("#5EEAD4"))
-            maxLines = 1
-        }
-        langLabel = langText
-
-        val wave = WaveformStripView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(18)
-            ).apply { topMargin = dp(3) }
-        }
-        waveformView = wave
-
-        centerColumn.addView(langText)
-        centerColumn.addView(wave)
-
-        val modeSwitchBtn = Button(this).apply {
-            text = "COPY"
-            textSize = 10f
-            isAllCaps = true
-            contentDescription = "Switch between Copy Preview (keep Gboard) and Direct IME insertion"
-            setTextColor(Color.parseColor("#E2E8F0"))
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E293B"))
-                cornerRadius = dp(18).toFloat()
-            }
-            setOnClickListener {
-                val nextMode = if (currentMode == FloatingMicMode.PREVIEW_COPY) {
-                    FloatingMicMode.DIRECT_IME
-                } else {
-                    FloatingMicMode.PREVIEW_COPY
-                }
-                serviceScope.launch {
-                    container.settingsRepository.setFloatingMicMode(nextMode)
-                }
-            }
-        }
-        modeBtn = modeSwitchBtn
-
-        val cancelBtn = Button(this).apply {
-            text = "✕"
-            textSize = 13f
-            contentDescription = "Close floating microphone pill"
-            setTextColor(Color.parseColor("#F8FAFC"))
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#334155"))
-                cornerRadius = dp(24).toFloat()
-            }
-            setOnClickListener {
-                container.audioCaptureEngine.stopCapture()
-                stopSelf()
-            }
-        }
-
-        mainRow.addView(toggleBtn)
-        mainRow.addView(centerColumn)
-        mainRow.addView(modeSwitchBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(4) })
-        mainRow.addView(cancelBtn)
-        root.addView(mainRow)
-
-        val errLabel = TextView(this).apply {
-            textSize = 10.5f
-            setTextColor(Color.parseColor("#FCA5A5"))
-            visibility = View.GONE
-            setPadding(dp(6), dp(4), dp(6), 0)
-            maxLines = 2
-        }
-        statusLabel = errLabel
-        root.addView(errLabel)
-
-        val previewBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(6), dp(6), dp(6), dp(2))
-        }
-        val pLabel = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(Color.WHITE)
-            maxLines = 3
-        }
-        previewLabel = pLabel
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, dp(4), 0, 0)
-        }
-        val insertActionBtn = Button(this).apply {
-            text = "Insert"
-            textSize = 11f
-            isAllCaps = false
-            contentDescription = "Insert preview text at cursor"
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            setTextColor(Color.WHITE)
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0284C7"))
-                cornerRadius = dp(12).toFloat()
-            }
-            setOnClickListener {
-                val txt = container.imeTextBridge.state.value.previewFallbackText
-                if (txt.isNotBlank()) container.imeTextBridge.insertFinalText(txt)
-            }
-        }
-        insertBtn = insertActionBtn
-        val copyBtn = Button(this).apply {
-            text = "Copy"
-            textSize = 11f
-            isAllCaps = false
-            contentDescription = "Copy recognized text to clipboard"
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0F766E"))
-                cornerRadius = dp(12).toFloat()
-            }
-            setOnClickListener {
-                val txt = container.imeTextBridge.state.value.previewFallbackText
-                if (txt.isNotBlank()) container.imeTextBridge.copyToClipboard(txt)
-            }
-        }
-        val clearBtn = Button(this).apply {
-            text = "Clear"
-            textSize = 11f
-            isAllCaps = false
-            contentDescription = "Clear preview text"
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            setTextColor(Color.parseColor("#E2E8F0"))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#334155"))
-                cornerRadius = dp(12).toFloat()
-            }
-            setOnClickListener {
-                container.imeTextBridge.clearPreview()
-            }
-        }
-        actionsRow.addView(insertActionBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(4) })
-        actionsRow.addView(copyBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(4) })
-        actionsRow.addView(clearBtn)
-        previewBox.addView(pLabel)
-        previewBox.addView(actionsRow)
-        previewRow = previewBox
-        root.addView(previewBox)
-
-        val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            typeFlag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(24)
-            y = dp(140)
+            x = dp(16)
+            y = dp(180)
         }
-        layoutParams = params
 
-        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E60F172A"))
+                setStroke(dp(1), Color.parseColor("#38BDF8"))
+                cornerRadius = dp(26).toFloat()
+            }
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+
+        val dragHandle = TextView(this).apply {
+            text = "::"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            gravity = Gravity.CENTER
+            contentDescription = "Drag floating mic"
+        }
+
+        micButton = pillButton("Mic", "#14B8A6", "#042F2E").apply {
+            setOnClickListener { toggleVoice() }
+        }
+
+        waveformView = MiniWaveformView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(24)).apply {
+                marginStart = dp(6)
+                marginEnd = dp(6)
+            }
+        }
+
+        routeBadge = TextView(this).apply {
+            text = "EN→ZH"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(4), 0, dp(6), 0)
+        }
+
+        modeButton = pillButton("Copy", "#1E293B", "#38BDF8").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                scope.launch {
+                    val cur = container.settingsRepository.settings.first().floatingMicMode
+                    val next = if (cur == FloatingMicMode.PREVIEW_COPY) {
+                        FloatingMicMode.DIRECT_IME
+                    } else {
+                        FloatingMicMode.PREVIEW_COPY
+                    }
+                    container.settingsRepository.setFloatingMicMode(next)
+                }
+            }
+        }
+
+        val closeBtn = pillButton("X", "#1E293B", "#FCA5A5").apply {
+            setOnClickListener {
+                if (container.audioCaptureEngine.isCapturing.value) {
+                    container.voicePipeline.cancelVoiceTyping()
+                } else {
+                    stopSelf()
+                }
+            }
+        }
+
+        pill.addView(dragHandle)
+        pill.addView(micButton)
+        pill.addView(waveformView)
+        pill.addView(routeBadge)
+        pill.addView(modeButton)
+        pill.addView(closeBtn)
+
+        previewCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F20F172A"))
+                setStroke(dp(1), Color.parseColor("#334155"))
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(276), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        previewTextView = TextView(this).apply {
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            maxLines = 4
+        }
+
+        val previewActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        val copyBtn = pillButton("Copy", "#38BDF8", "#082F49").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val txt = previewTextView?.text?.toString().orEmpty()
+                if (txt.isNotBlank()) {
+                    container.imeTextBridge.copyToClipboard(txt)
+                    previewCard?.visibility = View.GONE
+                }
+            }
+        }
+
+        insertBtn = pillButton("Insert", "#14B8A6", "#042F2E").apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val txt = previewTextView?.text?.toString().orEmpty()
+                if (txt.isNotBlank()) {
+                    container.imeTextBridge.insertFinalText(txt)
+                }
+            }
+        }
+
+        val hideBtn = pillButton("Clear", "#1E293B", "#CBD5E1").apply {
+            setOnClickListener {
+                container.imeTextBridge.clearPreview()
+                previewCard?.visibility = View.GONE
+            }
+        }
+
+        previewActions.addView(copyBtn)
+        previewActions.addView(insertBtn)
+        previewActions.addView(hideBtn)
+        previewCard?.addView(previewTextView)
+        previewCard?.addView(previewActions)
+
+        root.addView(pill)
+        root.addView(previewCard)
+
         var startX = 0
         var startY = 0
-        var downRawX = 0f
-        var downRawY = 0f
-        var dragging = false
-
-        root.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
+        var touchX = 0f
+        var touchY = 0f
+        dragHandle.setOnTouchListener { _, event ->
+            when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = params.x
                     startY = params.y
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    dragging = false
+                    touchX = event.rawX
+                    touchY = event.rawY
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downRawX).toInt()
-                    val dy = (event.rawY - downRawY).toInt()
-                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                        dragging = true
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (abs(dx) > 2 || abs(dy) > 2) {
                         params.x = startX + dx
                         params.y = startY + dy
-                        wm.updateViewLayout(root, params)
+                        windowManager?.updateViewLayout(root, params)
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> dragging
                 else -> false
             }
         }
 
-        wm.addView(root, params)
-        pillView = root
+        overlayView = root
+        windowManager?.addView(root, params)
         observeState(root)
     }
 
-    private fun observeState(root: View) {
-        val container = (application as VoxBridgeApplication).container
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
+    private fun toggleVoice() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            previewTextView?.text = "Grant Microphone permission in VoxBridge app first."
+            previewCard?.visibility = View.VISIBLE
+            return
+        }
+        container.voicePipeline.toggleVoiceTyping(insertIntoIme = true)
+    }
 
-        serviceScope.launch {
-            launch {
-                container.settingsRepository.settings.collectLatest { settings ->
-                    currentMode = settings.floatingMicMode
-                    val inStr = settings.selectedInputLanguages.take(3).joinToString("+") { it.uppercase() } +
-                        if (settings.selectedInputLanguages.size > 3) "+…" else ""
-                    val outStr = if (settings.enableTranslation) {
-                        SupportedLanguages.normalizeCode(settings.fixedTargetLanguage).uppercase()
-                    } else "ORIG"
-                    langLabel?.text = "$inStr → $outStr"
-                    modeBtn?.text = if (settings.floatingMicMode == FloatingMicMode.PREVIEW_COPY) "COPY" else "IME"
-                    centerCol?.layoutParams = LinearLayout.LayoutParams(
-                        dp(if (settings.floatingPillCompact) 114 else 150),
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                    root.alpha = settings.floatingPillOpacity
+    private fun observeState(root: LinearLayout) {
+        observeJob?.cancel()
+        observeJob = scope.launch {
+            combine(
+                container.settingsRepository.settings,
+                container.voicePipeline.state,
+                container.audioCaptureEngine.audioLevel,
+                container.imeTextBridge.state
+            ) { settings, pipeline, level, ime ->
+                OverlaySnapshot(settings, pipeline, level, ime)
+            }.collect { snap ->
+                root.alpha = snap.settings.floatingPillOpacity
+                val inCodes = snap.settings.selectedInputLanguages.joinToString("+") { it.uppercase() }
+                val outCode = if (snap.settings.enableTranslation) {
+                    SupportedLanguages.normalizeCode(snap.settings.fixedTargetLanguage).uppercase()
+                } else "RAW"
+                routeBadge?.visibility = if (snap.settings.floatingPillCompact) View.GONE else View.VISIBLE
+                routeBadge?.text = "$inCodes→$outCode"
+                modeButton?.text = if (snap.settings.floatingMicMode == FloatingMicMode.PREVIEW_COPY) "Copy" else "IME"
+                micButton?.text = if (snap.pipeline.isListening) "Stop" else "Mic"
+                waveformView?.setAmplitude(if (snap.pipeline.isListening) snap.level.rms * 5f else 0f)
+
+                val latestSeg = snap.pipeline.segments.lastOrNull()
+                val segText = latestSeg?.let { it.translatedText.ifBlank { it.originalText } }.orEmpty()
+                val display = snap.pipeline.lastMessage
+                    ?: snap.ime.previewFallbackText.ifBlank { segText }
+                if (display.isNotBlank() && !snap.pipeline.isListening) {
+                    previewTextView?.text = display
+                    previewCard?.visibility = View.VISIBLE
                 }
-            }
-            launch {
-                container.audioCaptureEngine.isCapturing.collectLatest { capturing ->
-                    micToggleBtn?.text = if (capturing) "Stop" else "Mic"
-                    micToggleBtn?.background = GradientDrawable().apply {
-                        setColor(Color.parseColor(if (capturing) "#F97316" else "#2DD4BF"))
-                        cornerRadius = 24 * density
-                    }
-                }
-            }
-            launch {
-                container.audioCaptureEngine.audioLevel.collectLatest { frame ->
-                    waveformView?.updateLevel(frame.rms, frame.isSpeechActive)
-                }
-            }
-            launch {
-                container.voicePipeline.state.collectLatest { pipeline ->
-                    val msg = pipeline.lastMessage
-                    if (!msg.isNullOrBlank()) {
-                        statusLabel?.visibility = View.VISIBLE
-                        statusLabel?.text = msg
-                    } else {
-                        statusLabel?.visibility = View.GONE
-                    }
-                }
-            }
-            launch {
-                container.imeTextBridge.state.collectLatest { ime ->
-                    if (ime.previewFallbackText.isNotBlank()) {
-                        previewRow?.visibility = View.VISIBLE
-                        previewLabel?.text = ime.previewFallbackText
-                        insertBtn?.visibility = if (ime.hasValidEditor) View.VISIBLE else View.GONE
-                    } else {
-                        previewRow?.visibility = View.GONE
-                    }
-                }
+                insertBtn?.visibility = if (snap.ime.hasValidEditor) View.VISIBLE else View.GONE
             }
         }
     }
 
+    private fun pillButton(label: String, bgHex: String, fgHex: String): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.parseColor(fgHex))
+            textSize = 12f
+            minHeight = dp(48)
+            minWidth = dp(48)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+
     private fun buildNotification(): Notification {
-        val openIntent = PendingIntent.getActivity(
+        val openIntent = Intent(this, MainActivity::class.java)
+        val pendingOpen = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopIntent = PendingIntent.getService(
+        val stopIntent = Intent(this, FloatingMicOverlayService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val pendingStop = PendingIntent.getService(
             this,
             1,
-            Intent(this, FloatingMicOverlayService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(getString(R.string.overlay_notification_title))
             .setContentText(getString(R.string.overlay_notification_text))
+            .setContentIntent(pendingOpen)
+            .addAction(0, "Stop", pendingStop)
             .setOngoing(true)
-            .setContentIntent(openIntent)
-            .addAction(0, "Stop Pill", stopIntent)
             .build()
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.overlay_notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.overlay_notification_channel_desc)
-            }
-            nm.createNotificationChannel(channel)
-        }
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.overlay_notification_channel),
+            NotificationManager.IMPORTANCE_LOW
+        )
+        mgr.createNotificationChannel(channel)
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
     override fun onDestroy() {
-        super.onDestroy()
+        observeJob?.cancel()
+        scope.cancel()
+        overlayView?.let { runCatching { windowManager?.removeView(it) } }
+        overlayView = null
         _isRunning.value = false
-        serviceScope.cancel()
-        pillView?.let { v ->
-            runCatching { windowManager?.removeView(v) }
+        super.onDestroy()
+    }
+
+    private data class OverlaySnapshot(
+        val settings: com.example.data.local.UserSettings,
+        val pipeline: com.example.VoicePipelineState,
+        val level: com.example.core.model.AudioLevelFrame,
+        val ime: com.example.ime.ImeBridgeState
+    )
+
+    private class MiniWaveformView(context: Context) : View(context) {
+        private var amp = 0f
+        private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#38BDF8")
+            strokeWidth = 6f
+            strokeCap = Paint.Cap.ROUND
         }
-        pillView = null
+
+        fun setAmplitude(value: Float) {
+            amp = value.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val bars = 5
+            val midY = height / 2f
+            val step = width / (bars + 1f)
+            val weights = floatArrayOf(0.45f, 0.85f, 1.0f, 0.75f, 0.5f)
+            for (i in 0 until bars) {
+                val x = step * (i + 1)
+                val halfH = (height * 0.12f) + (height * 0.36f * amp * weights[i])
+                canvas.drawLine(x, midY - halfH, x, midY + halfH, barPaint)
+            }
+        }
     }
 }

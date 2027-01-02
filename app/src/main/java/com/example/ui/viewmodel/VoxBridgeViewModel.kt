@@ -60,7 +60,7 @@ data class VoxBridgeUiState(
     val settings: UserSettings = UserSettings(),
     val permissionState: AppPermissionState = AppPermissionState(false, false, false, false, false),
     val engineState: EngineRuntimeState = EngineRuntimeState.NativeLibraryMissing(""),
-    val isNativeLoaded: Boolean = TinyAsrNativeBridge.isNativeLoaded,
+    val isNativeLoaded: Boolean = TinyAsrNativeBridge.isNativeAvailable(),
     val availableInputLanguages: List<LanguageSpec> = SupportedLanguages.all,
     val installedInputLanguageCodes: Set<String> = emptySet(),
     val installedHelperRoles: Set<HelperModelRole> = emptySet(),
@@ -73,6 +73,7 @@ data class VoxBridgeUiState(
     val pipelineMessage: String? = null,
     val imeState: ImeBridgeState = ImeBridgeState(),
     val isOverlayRunning: Boolean = false,
+    val catalogStatus: String = "",
     val modelCatalogItems: List<ModelCatalogItemUi> = emptyList(),
     val mlKitModels: Map<String, TranslationModelInfo> = emptyMap(),
     val fileState: FileTranscriptionState = FileTranscriptionState(),
@@ -135,9 +136,18 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
         container.modelPackManager.installedPacks,
         container.modelPackManager.activeStatuses,
         container.translationEngine.modelStates,
-        _autoSetupRunning
-    ) { catalog, installed, active, mlkit, autoSetup ->
-        ModelsSlice(catalog, installed, active, mlkit, autoSetup)
+        _autoSetupRunning,
+        container.modelPackManager.catalogStatus
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        ModelsSlice(
+            catalog = values[0] as List<ModelManifestEntry>,
+            installed = values[1] as List<InstalledModelPack>,
+            active = values[2] as Map<String, PackTransferState>,
+            mlkit = values[3] as Map<String, TranslationModelInfo>,
+            autoSetup = values[4] as Boolean,
+            catalogStatus = values[5] as String
+        )
     }
 
     private val systemFlow = combine(
@@ -215,7 +225,7 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
             settings = core.settings,
             permissionState = core.perms,
             engineState = core.engineState,
-            isNativeLoaded = TinyAsrNativeBridge.isNativeLoaded,
+            isNativeLoaded = TinyAsrNativeBridge.isNativeAvailable(),
             availableInputLanguages = availableInputs,
             installedInputLanguageCodes = installedInputCodes,
             installedHelperRoles = installedHelpers,
@@ -228,6 +238,7 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
             pipelineMessage = core.pipeline.lastMessage,
             imeState = sys.ime,
             isOverlayRunning = sys.overlayRunning,
+            catalogStatus = models.catalogStatus,
             modelCatalogItems = catalogItems + extraInstalled,
             mlKitModels = models.mlkit,
             fileState = sys.fileState,
@@ -473,9 +484,16 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
                 _snackbar.value = "Installed ${pack.name}"
                 container.speechEngine.refreshStatus(uiState.value.settings.selectedInputLanguages)
             }.onFailure { err ->
-                _snackbar.value = err.message ?: "Download failed"
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    _snackbar.value = err.message ?: "Download failed"
+                }
             }
         }
+    }
+
+    fun cancelPackDownload(packId: String) {
+        container.modelPackManager.cancelDownload(packId)
+        _snackbar.value = "Download cancelled"
     }
 
     fun deleteInstalledPack(pack: InstalledModelPack) {
@@ -668,7 +686,8 @@ class VoxBridgeViewModel(application: Application) : AndroidViewModel(applicatio
         val installed: List<InstalledModelPack>,
         val active: Map<String, PackTransferState>,
         val mlkit: Map<String, TranslationModelInfo>,
-        val autoSetup: Boolean
+        val autoSetup: Boolean,
+        val catalogStatus: String
     )
 
     private data class SystemSlice(

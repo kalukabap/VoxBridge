@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,45 +9,47 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.KeyboardVoice
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.core.model.ThemeMode
 import com.example.ui.navigation.AudioFileRoute
 import com.example.ui.navigation.DashboardRoute
 import com.example.ui.navigation.ModelsRoute
@@ -64,10 +67,11 @@ import com.example.ui.screens.VoiceWorkspaceScreen
 import com.example.ui.theme.VoxBridgeTheme
 import com.example.ui.viewmodel.VoxBridgeViewModel
 
-private data class TopNavItem(
+private data class TopNavTab(
+    val routeKey: String,
+    val route: Any,
     val label: String,
     val icon: ImageVector,
-    val route: Any,
     val testTag: String
 )
 
@@ -76,81 +80,87 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val vm: VoxBridgeViewModel = viewModel()
-            val state by vm.uiState.collectAsStateWithLifecycle()
-
-            VoxBridgeTheme(themeMode = state.settings.themeMode) {
-                VoxBridgeAppShell(vm = vm)
-            }
+            VoxBridgeApp()
         }
     }
 }
 
 @Composable
-fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
+fun VoxBridgeApp(vm: VoxBridgeViewModel = viewModel()) {
     val state by vm.uiState.collectAsStateWithLifecycle()
-    val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
-
-    val micLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        vm.refreshPermissionsAndStatus()
-        if (granted) {
-            vm.toggleVoiceTyping(insertIntoIme = false)
-        }
+    val darkTheme = when (state.settings.themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
     }
 
-    val notifLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        vm.refreshPermissionsAndStatus()
-    }
+    VoxBridgeTheme(darkTheme = darkTheme) {
+        val context = LocalContext.current
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val navController = rememberNavController()
+        val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(state.snackbarMessage) {
-        state.snackbarMessage?.let { msg ->
+        LaunchedEffect(state.snackbarMessage) {
+            val msg = state.snackbarMessage ?: return@LaunchedEffect
             snackbarHostState.showSnackbar(msg)
             vm.consumeSnackbar()
         }
-    }
 
-    val topItems = remember {
-        listOf(
-            TopNavItem("Home", Icons.Filled.Dashboard, DashboardRoute, "nav_home"),
-            TopNavItem("Voice", Icons.Filled.Mic, WorkspaceRoute, "nav_voice"),
-            TopNavItem("Pill/KB", Icons.Filled.Keyboard, OverlayImeRoute, "nav_pill_kb"),
-            TopNavItem("Audio", Icons.Filled.AudioFile, AudioFileRoute, "nav_audio"),
-            TopNavItem("Models", Icons.Filled.Storage, ModelsRoute, "nav_models")
-        )
-    }
-
-    fun navigateTop(route: Any) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    vm.refreshPermissionsAndStatus()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
-    }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val micLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { vm.refreshPermissionsAndStatus() }
+
+        val notifLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { vm.refreshPermissionsAndStatus() }
+
+        val navTabs = remember {
+            listOf(
+                TopNavTab("DashboardRoute", DashboardRoute, "Home", Icons.Filled.Dashboard, "nav_dashboard"),
+                TopNavTab("WorkspaceRoute", WorkspaceRoute, "Voice", Icons.Filled.KeyboardVoice, "nav_workspace"),
+                TopNavTab("AudioFileRoute", AudioFileRoute, "Files", Icons.Filled.AudioFile, "nav_files"),
+                TopNavTab("ModelsRoute", ModelsRoute, "Models", Icons.Filled.FolderZip, "nav_models"),
+                TopNavTab("SettingsRoute", SettingsRoute, "Settings", Icons.Filled.Settings, "nav_settings")
+            )
+        }
+
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentRoute = backStackEntry?.destination?.route.orEmpty()
+        val useRail = LocalConfiguration.current.screenWidthDp >= 720
+
+        val navigateTop: (Any) -> Unit = { destination ->
+            navController.navigate(destination) {
+                popUpTo(DashboardRoute) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
 
         Scaffold(
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            modifier = Modifier.fillMaxSize(),
+            // Preserve system bar / display cutout insets so tabs never overlap the Android status bar
+            contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar {
-                        topItems.forEach { item ->
-                            val selected = backStackEntry?.destination?.hasRoute(item.route::class) == true
+                        navTabs.forEach { tab ->
                             NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTop(item.route) },
-                                icon = { Icon(item.icon, contentDescription = item.label) },
-                                label = { Text(item.label) },
-                                modifier = Modifier.testTag(item.testTag)
+                                selected = currentRoute.contains(tab.routeKey),
+                                onClick = { navigateTop(tab.route) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag)
                             )
                         }
                     }
@@ -164,23 +174,19 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
             ) {
                 if (useRail) {
                     NavigationRail {
-                        topItems.forEach { item ->
-                            val selected = backStackEntry?.destination?.hasRoute(item.route::class) == true
+                        navTabs.forEach { tab ->
                             NavigationRailItem(
-                                selected = selected,
-                                onClick = { navigateTop(item.route) },
-                                icon = { Icon(item.icon, contentDescription = item.label) },
-                                label = { Text(item.label) },
-                                modifier = Modifier.testTag(item.testTag)
+                                selected = currentRoute.contains(tab.routeKey),
+                                onClick = { navigateTop(tab.route) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.testTag)
                             )
                         }
                     }
                 }
 
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     NavHost(
                         navController = navController,
                         startDestination = DashboardRoute
@@ -188,29 +194,19 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                         composable<DashboardRoute> {
                             DashboardScreen(
                                 state = state,
-                                onNavigateTool = { toolId ->
-                                    when (toolId) {
+                                onOpenTool = { id ->
+                                    when (id) {
                                         "voice_workspace" -> navigateTop(WorkspaceRoute)
-                                        "overlay_ime" -> navigateTop(OverlayImeRoute)
+                                        "overlay_ime" -> navController.navigate(OverlayImeRoute)
                                         "audio_file" -> navigateTop(AudioFileRoute)
                                         "model_manager" -> navigateTop(ModelsRoute)
                                     }
                                 },
-                                onOpenSettings = { navController.navigate(SettingsRoute) },
-                                onOpenModels = { navigateTop(ModelsRoute) },
-                                onOpenNativeGuide = { navController.navigate(NativeGuideRoute) },
                                 onToggleFavorite = vm::toggleFavoriteTool,
-                                onToggleFloatingPill = {
-                                    if (state.isOverlayRunning) vm.stopFloatingOverlay()
-                                    else if (!state.permissionState.microphoneGranted) {
-                                        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    } else {
-                                        vm.startFloatingOverlay()
-                                    }
-                                },
-                                onRequestMicAndDictate = {
-                                    navigateTop(WorkspaceRoute)
-                                }
+                                onStartOverlay = vm::startFloatingOverlay,
+                                onStopOverlay = vm::stopFloatingOverlay,
+                                onOpenModels = { navigateTop(ModelsRoute) },
+                                onOpenNativeGuide = { navController.navigate(NativeGuideRoute) }
                             )
                         }
 
@@ -234,10 +230,12 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                                 onCopyText = vm::copyText,
                                 onInsertIntoEditor = vm::insertTextIntoActiveEditor,
                                 onClearWorkspace = vm::clearWorkspace,
-                                onExportTxtUri = { uri -> vm.writeExportToUri(uri, asSrt = false, fromFileScreen = false) },
+                                onExportTxtUri = { uri ->
+                                    vm.writeExportToUri(uri, asSrt = false, fromFileScreen = false)
+                                },
                                 onShareTxt = {
                                     vm.shareExportIntent(asSrt = false, fromFileScreen = false)?.let { intent ->
-                                        context.startActivity(android.content.Intent.createChooser(intent, "Share Transcript"))
+                                        context.startActivity(Intent.createChooser(intent, "Share Transcript"))
                                     }
                                 },
                                 onOpenModels = { navigateTop(ModelsRoute) },
@@ -257,7 +255,7 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                                 },
                                 onShareFile = { asSrt ->
                                     vm.shareExportIntent(asSrt = asSrt, fromFileScreen = true)?.let { intent ->
-                                        context.startActivity(android.content.Intent.createChooser(intent, "Share Export"))
+                                        context.startActivity(Intent.createChooser(intent, "Share Export"))
                                     }
                                 },
                                 onOpenModels = { navigateTop(ModelsRoute) },
@@ -268,12 +266,13 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                         composable<ModelsRoute> {
                             ModelManagerScreen(
                                 state = state,
-                                onImportUri = vm::importPackFromUri,
+                                onAutoSetup = vm::setupCoreAndSelectedModels,
                                 onSyncCatalog = vm::syncRemoteCatalog,
-                                onAutoSetupModels = vm::setupCoreAndSelectedModels,
-                                onDownloadCatalogPack = vm::downloadCatalogPack,
+                                onImportPackUri = vm::importPackFromUri,
+                                onDownloadPack = vm::downloadCatalogPack,
+                                onCancelDownload = vm::cancelPackDownload,
                                 onDismissPackError = vm::dismissPackError,
-                                onDeleteInstalledPack = vm::deleteInstalledPack,
+                                onDeletePack = vm::deleteInstalledPack,
                                 onDownloadMlKit = vm::downloadMlKitModel,
                                 onDeleteMlKit = vm::deleteMlKitModel,
                                 onOpenNativeGuide = { navController.navigate(NativeGuideRoute) }
@@ -289,8 +288,6 @@ fun VoxBridgeAppShell(vm: VoxBridgeViewModel) {
                                 onRequestNotifPermission = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                         notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    } else {
-                                        vm.refreshPermissionsAndStatus()
                                     }
                                 },
                                 onRefreshPermissions = vm::refreshPermissionsAndStatus,

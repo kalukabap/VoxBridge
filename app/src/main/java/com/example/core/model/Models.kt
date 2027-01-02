@@ -16,7 +16,7 @@ object SupportedLanguages {
     val initialCoreCodes: Set<String> = setOf("en", "hi", "mr", "ur", "bn", "ja", "zh")
 
     val all: List<LanguageSpec> = listOf(
-        LanguageSpec("en", "English", "English", "en", "en", isInitialCore = true),
+        LanguageSpec("en", "English", "English", "en", "en-ru-uk", isInitialCore = true),
         LanguageSpec("hi", "Hindi", "हिन्दी", "hi", "hi-mr-ur", isInitialCore = true),
         LanguageSpec("mr", "Marathi", "मराठी", "mr", "hi-mr-ur", isInitialCore = true),
         LanguageSpec("ur", "Urdu", "اردو", "ur", "hi-mr-ur", isInitialCore = true),
@@ -24,57 +24,80 @@ object SupportedLanguages {
         LanguageSpec("ja", "Japanese", "日本語", "ja", "ja", isInitialCore = true),
         LanguageSpec("zh", "Chinese", "中文", "zh", "zh", isInitialCore = true),
         LanguageSpec("es", "Spanish", "Español", "es", "en-es-it-pt"),
-        LanguageSpec("fr", "French", "Français", "fr", "fr"),
-        LanguageSpec("de", "German", "Deutsch", "de", "de"),
+        LanguageSpec("fr", "French", "Français", "fr", "fr-de"),
+        LanguageSpec("de", "German", "Deutsch", "de", "fr-de"),
         LanguageSpec("ar", "Arabic", "العربية", "ar", "ar"),
         LanguageSpec("ko", "Korean", "한국어", "ko", "ko"),
         LanguageSpec("ru", "Russian", "Русский", "ru", "en-ru-uk"),
         LanguageSpec("pt", "Portuguese", "Português", "pt", "en-es-it-pt"),
-        LanguageSpec("ta", "Tamil", "தமிழ்", "ta", "ta-te"),
-        LanguageSpec("te", "Telugu", "తెలుగు", "te", "ta-te"),
+        LanguageSpec("ta", "Tamil", "தமிழ்", "ta", "ta-te-kn-ml"),
+        LanguageSpec("te", "Telugu", "తెలుగు", "te", "ta-te-kn-ml"),
+        LanguageSpec("kn", "Kannada", "ಕನ್ನಡ", "kn", "ta-te-kn-ml"),
+        LanguageSpec("ml", "Malayalam", "മലയാളം", "ml", "ta-te-kn-ml"),
         LanguageSpec("it", "Italian", "Italiano", "it", "en-es-it-pt"),
         LanguageSpec("uk", "Ukrainian", "Українська", "uk", "en-ru-uk"),
-        LanguageSpec("tr", "Turkish", "Türkçe", "tr", "tr"),
+        LanguageSpec("tr", "Turkish", "Türkçe", "tr", "tr-az"),
+        LanguageSpec("az", "Azerbaijani", "Azərbaycan", "az", "tr-az"),
         LanguageSpec("vi", "Vietnamese", "Tiếng Việt", "vi", "vi"),
-        LanguageSpec("id", "Indonesian", "Bahasa Indonesia", "id", "id"),
-        LanguageSpec("ms", "Malay", "Bahasa Melayu", "ms", "ms"),
-        LanguageSpec("th", "Thai", "ไทย", "th", "th"),
+        LanguageSpec("id", "Indonesian", "Bahasa Indonesia", "id", "id-ms"),
+        LanguageSpec("ms", "Malay", "Bahasa Melayu", "ms", "id-ms"),
+        LanguageSpec("th", "Thai", "ไทย", "th", "th-lo"),
+        LanguageSpec("lo", "Lao", "ລາວ", "lo", "th-lo"),
+        LanguageSpec("my", "Burmese", "မြန်မာ", "my", "my"),
+        LanguageSpec("km", "Khmer", "ខ្មែរ", "km", "en-km"),
         LanguageSpec("fa", "Persian", "فارسی", "fa", "fa"),
-        LanguageSpec("nl", "Dutch", "Nederlands", "nl", "nl"),
-        LanguageSpec("pl", "Polish", "Polski", "pl", "pl"),
-        LanguageSpec("gu", "Gujarati", "ગુજરાતી", "gu", "gu"),
-        LanguageSpec("kn", "Kannada", "ಕನ್ನಡ", "kn", "kn"),
+        LanguageSpec("am", "Amharic", "አማርኛ", "am", "am"),
+        LanguageSpec("ku", "Kurdish", "Kurdî", "ku", "ku"),
+        LanguageSpec("nl", "Dutch", "Nederlands", "nl", "nl-sv-no-da-is-af"),
+        LanguageSpec("pl", "Polish", "Polski", "pl", "pl-cs-sk"),
+        LanguageSpec("gu", "Gujarati", "ગુજરાતી", "gu", "gu-bn-pa-si-or-as"),
+        LanguageSpec("pa", "Punjabi", "ਪੰਜਾਬੀ", "pa", "gu-bn-pa-si-or-as"),
+        LanguageSpec("si", "Sinhala", "සිංහල", "si", "gu-bn-pa-si-or-as"),
+        LanguageSpec("or", "Odia", "ଓଡ଼ିଆ", "or", "gu-bn-pa-si-or-as"),
+        LanguageSpec("as", "Assamese", "অসমীয়া", "as", "gu-bn-pa-si-or-as"),
+        LanguageSpec("yue", "Cantonese", "粵語", "zh", "yue"),
         LanguageSpec("tl", "Tagalog", "Tagalog", "tl", "tl"),
         LanguageSpec("sw", "Swahili", "Kiswahili", "sw", "sw"),
-        LanguageSpec("ro", "Romanian", "Română", "ro", "ro"),
-        LanguageSpec("sv", "Swedish", "Svenska", "sv", "sv"),
-        LanguageSpec("cs", "Czech", "Čeština", "cs", "cs"),
+        LanguageSpec("ro", "Romanian", "Română", "ro", "ro-sq"),
+        LanguageSpec("sv", "Swedish", "Svenska", "sv", "nl-sv-no-da-is-af"),
+        LanguageSpec("cs", "Czech", "Čeština", "cs", "pl-cs-sk"),
         LanguageSpec("el", "Greek", "Ελληνικά", "el", "el"),
         LanguageSpec("he", "Hebrew", "עברית", "he", "he"),
-        LanguageSpec("hu", "Hungarian", "Magyar", "hu", "hu"),
-        LanguageSpec("fi", "Finnish", "Suomi", "fi", "fi"),
-        LanguageSpec("da", "Danish", "Dansk", "da", "da"),
-        LanguageSpec("no", "Norwegian", "Norsk", "no", "no"),
-        LanguageSpec("bg", "Bulgarian", "Български", "bg", "bg"),
-        LanguageSpec("hr", "Croatian", "Hrvatski", "hr", "hr"),
-        LanguageSpec("sk", "Slovak", "Slovenčina", "sk", "sk"),
-        LanguageSpec("sl", "Slovenian", "Slovenščina", "sl", "sl"),
-        LanguageSpec("lt", "Lithuanian", "Lietuvių", "lt", "lt"),
-        LanguageSpec("lv", "Latvian", "Latviešu", "lv", "lv"),
-        LanguageSpec("et", "Estonian", "Eesti", "et", "et"),
+        LanguageSpec("hu", "Hungarian", "Magyar", "hu", "hu-fi-et"),
+        LanguageSpec("fi", "Finnish", "Suomi", "fi", "hu-fi-et"),
+        LanguageSpec("da", "Danish", "Dansk", "da", "nl-sv-no-da-is-af"),
+        LanguageSpec("no", "Norwegian", "Norsk", "no", "nl-sv-no-da-is-af"),
+        LanguageSpec("bg", "Bulgarian", "Български", "bg", "bg-sr-hr-bs-sl-mk"),
+        LanguageSpec("sr", "Serbian", "Српски", "sr", "bg-sr-hr-bs-sl-mk"),
+        LanguageSpec("hr", "Croatian", "Hrvatski", "hr", "bg-sr-hr-bs-sl-mk"),
+        LanguageSpec("bs", "Bosnian", "Bosanski", "bs", "bg-sr-hr-bs-sl-mk"),
+        LanguageSpec("sk", "Slovak", "Slovenčina", "sk", "pl-cs-sk"),
+        LanguageSpec("sl", "Slovenian", "Slovenščina", "sl", "bg-sr-hr-bs-sl-mk"),
+        LanguageSpec("lt", "Lithuanian", "Lietuvių", "lt", "lt-lv"),
+        LanguageSpec("lv", "Latvian", "Latviešu", "lv", "lt-lv"),
+        LanguageSpec("et", "Estonian", "Eesti", "et", "hu-fi-et"),
         LanguageSpec("ca", "Catalan", "Català", "ca", "ca"),
         LanguageSpec("gl", "Galician", "Galego", "gl", "gl"),
         LanguageSpec("cy", "Welsh", "Cymraeg", "cy", "cy"),
-        LanguageSpec("af", "Afrikaans", "Afrikaans", "af", "af"),
+        LanguageSpec("af", "Afrikaans", "Afrikaans", "af", "nl-sv-no-da-is-af"),
         LanguageSpec("be", "Belarusian", "Беларуская", "be", "be"),
         LanguageSpec("eo", "Esperanto", "Esperanto", "eo", "eo"),
         LanguageSpec("ga", "Irish", "Gaeilge", "ga", "ga"),
         LanguageSpec("ht", "Haitian Creole", "Kreyòl ayisyen", "ht", "ht"),
-        LanguageSpec("is", "Icelandic", "Íslenska", "is", "is"),
-        LanguageSpec("ka", "Georgian", "ქართული", "ka", "ka"),
-        LanguageSpec("mk", "Macedonian", "Македонски", "mk", "mk"),
+        LanguageSpec("is", "Icelandic", "Íslenska", "is", "nl-sv-no-da-is-af"),
+        LanguageSpec("ka", "Georgian", "ქართული", "ka", "ka-hy"),
+        LanguageSpec("hy", "Armenian", "Հայերեն", "hy", "ka-hy"),
+        LanguageSpec("mk", "Macedonian", "Македонски", "mk", "bg-sr-hr-bs-sl-mk"),
         LanguageSpec("mt", "Maltese", "Malti", "mt", "mt"),
-        LanguageSpec("sq", "Albanian", "Shqip", "sq", "sq")
+        LanguageSpec("sq", "Albanian", "Shqip", "sq", "ro-sq"),
+        LanguageSpec("uz", "Uzbek", "Oʻzbek", "uz", "uz"),
+        LanguageSpec("kk", "Kazakh", "Қазақша", "kk", "kk-ky"),
+        LanguageSpec("ky", "Kyrgyz", "Кыргызча", "ky", "kk-ky"),
+        LanguageSpec("tg", "Tajik", "Тоҷикӣ", "tg", "tg"),
+        LanguageSpec("tk", "Turkmen", "Türkmençe", "tk", "tk"),
+        LanguageSpec("mn", "Mongolian", "Монгол", "mn", "mn"),
+        LanguageSpec("tt", "Tatar", "Татарча", "tt", "tt-ba"),
+        LanguageSpec("ba", "Bashkir", "Башҡортса", "ba", "tt-ba")
     )
 
     val byCode: Map<String, LanguageSpec> = all.associateBy { it.code }
@@ -107,6 +130,9 @@ object SupportedLanguages {
 
     fun nativeLabel(code: String): String =
         specForCode(code).nativeName
+
+    fun baseLanguageCode(code: String): String =
+        normalizeCode(code).substringBefore('-').lowercase(Locale.US)
 
     fun deriveInputLanguages(
         catalog: List<ModelManifestEntry>,
@@ -152,7 +178,7 @@ object SupportedLanguages {
         if (clean.isEmpty()) return ""
         val base = clean.substringBefore('-').substringBefore('_')
         return when (base) {
-            "cmn", "yue", "zh" -> "zh"
+            "cmn", "zh" -> "zh"
             "jpn" -> "ja"
             "ben" -> "bn"
             "hin" -> "hi"
@@ -205,6 +231,12 @@ data class ModelManifestEntry(
     val isHelper: Boolean = false,
     val helperRoleName: String? = null
 ) {
+    val fileName: String
+        get() = downloadUrl.substringAfterLast('/').ifBlank { "$id.tzf.gz" }
+
+    val unpackedFileName: String
+        get() = fileName.removeSuffix(".gz")
+
     val helperRole: HelperModelRole?
         get() = helperRoleName?.let { role ->
             HelperModelRole.entries.firstOrNull { it.name == role }

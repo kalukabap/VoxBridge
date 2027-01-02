@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/img_voxbridge_fg_1798819444480"
+        android:drawable="@drawable/voxbridge_icon_fg_1798825278532"
         android:gravity="center" />
 </layer-list>

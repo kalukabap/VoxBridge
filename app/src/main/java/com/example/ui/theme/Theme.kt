@@ -1,52 +1,60 @@
 package com.example.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.core.model.ThemeMode
 
-private val VoxLightColorScheme = lightColorScheme(
-    primary = TealPrimaryLight,
-    onPrimary = TealOnPrimaryLight,
-    primaryContainer = TealContainerLight,
-    onPrimaryContainer = TealOnContainerLight,
-    secondary = SkySecondaryLight,
-    secondaryContainer = SkyContainerLight,
-    tertiary = AmberTertiaryLight,
-    tertiaryContainer = AmberContainerLight,
-    background = SurfaceLight,
-    onBackground = OnSurfaceLight,
-    surface = SurfaceContainerLight,
-    onSurface = OnSurfaceLight,
-    surfaceVariant = SurfaceVariantLight,
-    onSurfaceVariant = OnSurfaceVariantLight,
-    error = ErrorRedLight
+private val LightColors = lightColorScheme(
+    primary = SkyAccent,
+    onPrimary = Color.White,
+    primaryContainer = SkyContainer,
+    onPrimaryContainer = DeepNavy,
+    secondary = TealAccent,
+    onSecondary = Color.White,
+    secondaryContainer = TealContainer,
+    onSecondaryContainer = TealOnContainer,
+    tertiary = AmberHighlight,
+    tertiaryContainer = AmberContainer,
+    background = LightBg,
+    onBackground = LightOnSurface,
+    surface = LightSurface,
+    onSurface = LightOnSurface,
+    surfaceVariant = LightSurfaceVariant,
+    onSurfaceVariant = LightOnSurfaceVariant,
+    outline = LightOutline
 )
 
-private val VoxDarkColorScheme = darkColorScheme(
-    primary = TealPrimaryDark,
-    onPrimary = TealOnPrimaryDark,
-    primaryContainer = TealContainerDark,
-    onPrimaryContainer = TealOnContainerDark,
-    secondary = SkySecondaryDark,
-    secondaryContainer = SkyContainerDark,
-    tertiary = AmberTertiaryDark,
-    tertiaryContainer = AmberContainerDark,
-    background = SurfaceDark,
-    onBackground = OnSurfaceDark,
-    surface = SurfaceContainerDark,
-    onSurface = OnSurfaceDark,
-    surfaceVariant = SurfaceVariantDark,
-    onSurfaceVariant = OnSurfaceVariantDark,
-    error = ErrorRedDark
+private val DarkColors = darkColorScheme(
+    primary = SkyLight,
+    onPrimary = Color(0xFF082F49),
+    primaryContainer = MidnightSlate,
+    onPrimaryContainer = SkyContainer,
+    secondary = TealAccent,
+    onSecondary = TealOnContainer,
+    secondaryContainer = Color(0xFF134E4A),
+    onSecondaryContainer = TealContainer,
+    tertiary = Color(0xFFFBBF24),
+    tertiaryContainer = Color(0xFF78350F),
+    background = DarkBg,
+    onBackground = DarkOnSurface,
+    surface = DarkSurface,
+    onSurface = DarkOnSurface,
+    surfaceVariant = DarkSurfaceVariant,
+    onSurfaceVariant = DarkOnSurfaceVariant,
+    outline = DarkOutline
 )
 
-val VoxBridgeShapes = Shapes(
+private val VoxShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(22.dp)
@@ -54,19 +62,23 @@ val VoxBridgeShapes = Shapes(
 
 @Composable
 fun VoxBridgeTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val useDark = when (themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+    val context = LocalContext.current
+    val colorScheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> DarkColors
+        else -> LightColors
     }
 
     MaterialTheme(
-        colorScheme = if (useDark) VoxDarkColorScheme else VoxLightColorScheme,
-        typography = VoxBridgeTypography,
-        shapes = VoxBridgeShapes,
+        colorScheme = colorScheme,
+        typography = VoxTypography,
+        shapes = VoxShapes,
         content = content
     )
 }

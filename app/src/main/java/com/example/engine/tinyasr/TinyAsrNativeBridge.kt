@@ -1,73 +1,157 @@
 package com.example.engine.tinyasr
 
-object TinyAsrNativeBridge {
-    const val TARGET_PROTOCOL_VERSION = 10
+import com.example.BuildConfig
 
-    val isNativeLoaded: Boolean = try {
-        System.loadLibrary("tinyasr_jni")
-        true
-    } catch (_: UnsatisfiedLinkError) {
-        false
-    } catch (_: SecurityException) {
-        false
+object TinyAsrNativeBridge {
+    @Volatile
+    private var loadAttempted = false
+
+    @Volatile
+    private var nativeLoaded = false
+
+    @Volatile
+    private var loadErrorMessage: String = ""
+
+    @Synchronized
+    private fun ensureLoaded() {
+        if (loadAttempted) return
+        loadAttempted = true
+        if (!BuildConfig.TINYASR_NATIVE_ENABLED) {
+            nativeLoaded = false
+            loadErrorMessage = "Native ARM64 TinyASR library not bundled in this build variant."
+            return
+        }
+        try {
+            System.loadLibrary("tinyasr_jni")
+            nativeLoaded = true
+            loadErrorMessage = ""
+        } catch (t: Throwable) {
+            nativeLoaded = false
+            loadErrorMessage = t.message ?: t::class.java.simpleName
+        }
     }
 
-    fun libraryVersion(): Int =
-        if (isNativeLoaded) {
-            runCatching { nativeGetVersion() }.getOrDefault(TARGET_PROTOCOL_VERSION)
-        } else {
-            TARGET_PROTOCOL_VERSION
-        }
+    fun isNativeAvailable(): Boolean {
+        ensureLoaded()
+        return nativeLoaded
+    }
 
-    external fun nativeGetVersion(): Int
+    fun loadFailureReason(): String {
+        ensureLoaded()
+        return loadErrorMessage
+    }
 
-    external fun nativeLoadModels(
+    fun libraryVersion(): Int {
+        if (!isNativeAvailable()) return 10
+        return runCatching { nativeVersion() }.getOrDefault(10)
+    }
+
+    fun lastError(): String {
+        if (!isNativeAvailable()) return loadErrorMessage
+        return runCatching { nativeGetLastError() }.getOrDefault("")
+    }
+
+    fun loadModels(
         asrPath: String,
         vadPath: String,
-        parPath: String?
-    ): Long
+        paraPath: String?,
+        threads: Int = 0
+    ): Long {
+        if (!isNativeAvailable()) return 0L
+        return nativeLoadModels(asrPath, vadPath, paraPath, threads)
+    }
 
-    external fun nativeFreeModels(handle: Long)
+    fun freeModels(handle: Long) {
+        if (handle != 0L && isNativeAvailable()) {
+            nativeFreeModels(handle)
+        }
+    }
 
-    external fun nativeLoadLid(lidPath: String): Long
+    fun modelLanguages(handle: Long): List<String> {
+        if (handle == 0L || !isNativeAvailable()) return emptyList()
+        return nativeModelLanguages(handle).filter { it.isNotBlank() }
+    }
 
-    external fun nativeFreeLid(handle: Long)
+    fun sessionNew(handle: Long, lang: String, beam: Int = 4, lowCpu: Int = 0): Long {
+        if (handle == 0L || !isNativeAvailable()) return 0L
+        return nativeSessionNew(handle, lang, beam, lowCpu)
+    }
 
-    external fun nativeDetectLanguage(
-        lidHandle: Long,
-        pcm: FloatArray,
-        candidatesCsv: String
-    ): String?
+    fun sessionPush(sessionHandle: Long, pcm: FloatArray): String {
+        if (sessionHandle == 0L || !isNativeAvailable()) return "[]"
+        return nativeSessionPush(sessionHandle, pcm)
+    }
 
-    external fun nativeCreateSession(
-        modelHandle: Long,
-        lang: String,
-        threads: Int
-    ): Long
+    fun sessionFinish(sessionHandle: Long): String {
+        if (sessionHandle == 0L || !isNativeAvailable()) return "[]"
+        return nativeSessionFinish(sessionHandle)
+    }
 
-    external fun nativePushSessionPcm(
-        sessionHandle: Long,
-        pcm: FloatArray
-    ): String?
+    fun sessionFree(sessionHandle: Long) {
+        if (sessionHandle != 0L && isNativeAvailable()) {
+            nativeSessionFree(sessionHandle)
+        }
+    }
 
-    external fun nativeFinishSession(sessionHandle: Long): String?
+    fun fileNew(handle: Long, lang: String, beam: Int = 4): Long {
+        if (handle == 0L || !isNativeAvailable()) return 0L
+        return nativeFileNew(handle, lang, beam)
+    }
 
-    external fun nativeFreeSession(sessionHandle: Long)
+    fun filePush(fileHandle: Long, pcm: FloatArray) {
+        if (fileHandle != 0L && isNativeAvailable()) {
+            nativeFilePush(fileHandle, pcm)
+        }
+    }
 
-    external fun nativeCreateFileSession(
-        modelHandle: Long,
-        lang: String,
-        threads: Int
-    ): Long
+    fun fileFinish(fileHandle: Long) {
+        if (fileHandle != 0L && isNativeAvailable()) {
+            nativeFileFinish(fileHandle)
+        }
+    }
 
-    external fun nativePushFilePcm(
-        fileHandle: Long,
-        pcm: FloatArray
-    ): Int
+    fun fileNext(fileHandle: Long): String? {
+        if (fileHandle == 0L || !isNativeAvailable()) return null
+        return nativeFileNext(fileHandle)
+    }
 
-    external fun nativeNextFileSegment(fileHandle: Long): String?
+    fun fileFree(fileHandle: Long) {
+        if (fileHandle != 0L && isNativeAvailable()) {
+            nativeFileFree(fileHandle)
+        }
+    }
 
-    external fun nativeFinishFileSession(fileHandle: Long): String?
+    fun loadLid(lidPath: String, vadPath: String?, threads: Int = 0): Long {
+        if (!isNativeAvailable()) return 0L
+        return nativeLoadLid(lidPath, vadPath, threads)
+    }
 
-    external fun nativeFreeFileSession(fileHandle: Long)
+    fun freeLid(lidHandle: Long) {
+        if (lidHandle != 0L && isNativeAvailable()) {
+            nativeFreeLid(lidHandle)
+        }
+    }
+
+    fun detectLanguage(lidHandle: Long, pcm: FloatArray, candidatesCsv: String?): String {
+        if (lidHandle == 0L || !isNativeAvailable()) return ""
+        return nativeDetectLanguage(lidHandle, pcm, candidatesCsv)
+    }
+
+    private external fun nativeVersion(): Int
+    private external fun nativeGetLastError(): String
+    private external fun nativeLoadModels(asrPath: String, vadPath: String, paraPath: String?, threads: Int): Long
+    private external fun nativeFreeModels(modelsHandle: Long)
+    private external fun nativeModelLanguages(modelsHandle: Long): Array<String>
+    private external fun nativeSessionNew(modelsHandle: Long, lang: String, beam: Int, lowCpu: Int): Long
+    private external fun nativeSessionPush(sessionHandle: Long, pcm: FloatArray): String
+    private external fun nativeSessionFinish(sessionHandle: Long): String
+    private external fun nativeSessionFree(sessionHandle: Long)
+    private external fun nativeFileNew(modelsHandle: Long, lang: String, beam: Int): Long
+    private external fun nativeFilePush(fileHandle: Long, pcm: FloatArray)
+    private external fun nativeFileFinish(fileHandle: Long)
+    private external fun nativeFileNext(fileHandle: Long): String?
+    private external fun nativeFileFree(fileHandle: Long)
+    private external fun nativeLoadLid(lidPath: String, vadPath: String?, threads: Int): Long
+    private external fun nativeFreeLid(lidHandle: Long)
+    private external fun nativeDetectLanguage(lidHandle: Long, pcm: FloatArray, candidates: String?): String
 }

@@ -12,7 +12,9 @@ import com.example.data.local.InstalledPackDao
 import com.example.data.local.InstalledPackEntity
 import com.example.engine.tinyasr.TinyAsrManifestRepository
 import com.example.engine.tinyasr.TinyAsrNativeBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,15 +22,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
@@ -59,6 +67,8 @@ class ModelPackManager(
     private val installedPackDao: InstalledPackDao,
     private val manifestRepository: TinyAsrManifestRepository,
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build(),
@@ -68,10 +78,19 @@ class ModelPackManager(
         File(context.filesDir, "tinyasr/models").apply { mkdirs() }
     }
 
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val activeTempFiles = ConcurrentHashMap<String, File>()
+
     private val _catalog = MutableStateFlow<List<ModelManifestEntry>>(
         manifestRepository.defaultCatalog(TinyAsrNativeBridge.libraryVersion())
     )
     val catalog: StateFlow<List<ModelManifestEntry>> = _catalog.asStateFlow()
+
+    private val _catalogStatus = MutableStateFlow(
+        "Official models.json mirror (${_catalog.value.size} packs, runtime v${TinyAsrNativeBridge.libraryVersion()})"
+    )
+    val catalogStatus: StateFlow<String> = _catalogStatus.asStateFlow()
 
     private val _activeStatuses = MutableStateFlow<Map<String, PackTransferState>>(emptyMap())
     val activeStatuses: StateFlow<Map<String, PackTransferState>> = _activeStatuses.asStateFlow()
@@ -80,15 +99,55 @@ class ModelPackManager(
         installedPackDao.observeAllPacks().map { list -> list.map { it.toDomain() } }
 
     suspend fun syncRemoteManifest(): Result<Int> {
-        val result = manifestRepository.fetchRemoteCatalog(TinyAsrNativeBridge.libraryVersion())
-        result.onSuccess { entries -> _catalog.value = entries }
+        val libVersion = TinyAsrNativeBridge.libraryVersion()
+        _catalogStatus.value = "Syncing official HuggingFace models.json..."
+        val result = manifestRepository.fetchRemoteCatalog(libVersion)
+        result.onSuccess { entries ->
+            _catalog.value = entries
+            _catalogStatus.value = "Synced ${entries.size} official packs (runtime v$libVersion)"
+        }.onFailure { err ->
+            _catalogStatus.value = "Using offline mirror (${err.message ?: "network unavailable"})"
+        }
         return result.map { it.size }
     }
+
+    fun cancelDownload(packId: String) {
+        activeCalls.remove(packId)?.cancel()
+        activeJobs.remove(packId)?.cancel()
+        activeTempFiles.remove(packId)?.delete()
+        cleanupTempFiles(packId)
+        clearTransferState(packId)
+    }
+
+    suspend fun getValidInstalledPacksOnce(): List<InstalledModelPack> = withContext(Dispatchers.IO) {
+        installedPackDao.getAllPacksOnce()
+            .map { it.toDomain() }
+            .filter { it.isValid && File(it.localFilePath).let { f -> f.exists() && f.length() > 1024L } }
+    }
+
+    suspend fun getHelperFile(role: HelperModelRole): File? = withContext(Dispatchers.IO) {
+        val installed = getValidInstalledPacksOnce()
+            .firstOrNull { it.helperRole == role }
+            ?: return@withContext null
+        File(installed.localFilePath).takeIf { it.exists() && it.length() > 1024L }
+    }
+
+    suspend fun findSpeechPackForLanguage(languageCode: String): InstalledModelPack? =
+        withContext(Dispatchers.IO) {
+            val normalized = SupportedLanguages.normalizeCode(languageCode)
+            val base = SupportedLanguages.baseLanguageCode(normalized)
+            val speechPacks = getValidInstalledPacksOnce().filter { !it.isHelper }
+            speechPacks.firstOrNull { pack ->
+                pack.languages.any { SupportedLanguages.normalizeCode(it).equals(normalized, ignoreCase = true) }
+            } ?: speechPacks.firstOrNull { pack ->
+                pack.languages.any { SupportedLanguages.baseLanguageCode(it) == base }
+            }
+        }
 
     /**
      * Imports a user-picked .tzf.gz / .tzf / helper model via Android's Document Picker (SAF).
      * Gunzips .gz streams into app-private storage, validates integrity/non-empty header,
-     * computes SHA-256, and registers the pack in Room.
+     * computes SHA-256, and atomically installs without disturbing existing valid models.
      */
     suspend fun importFromDocumentUri(
         uri: Uri,
@@ -122,12 +181,12 @@ class ModelPackManager(
                     displayName.endsWith(".bin", ignoreCase = true) -> HelperModelRole.TINYLID.fileName
                 displayName.endsWith(".tpar.gz", ignoreCase = true) ||
                     displayName.endsWith(".tpar", ignoreCase = true) -> HelperModelRole.TINYPAR.fileName
-                else -> "${sanitizeFileName(packId)}.tzf"
+                else -> matched?.unpackedFileName ?: "${sanitizeFileName(packId)}.tzf"
             }
 
             val destFile = File(modelsDir, outputFileName)
             val tempFile = File(modelsDir, "$outputFileName.tmp")
-            if (tempFile.exists()) tempFile.delete()
+            tempFile.delete()
 
             val isGzipped = displayName.endsWith(".gz", ignoreCase = true)
             val digest = MessageDigest.getInstance("SHA-256")
@@ -164,8 +223,7 @@ class ModelPackManager(
                     "Imported file is too small ($writtenBytes bytes) to be a valid TinyASR pack or helper model."
                 }
 
-                if (destFile.exists()) destFile.delete()
-                check(tempFile.renameTo(destFile)) { "Failed saving unpacked model to ${destFile.name}" }
+                atomicReplaceFile(tempFile, destFile)
             } catch (t: Throwable) {
                 tempFile.delete()
                 throw t
@@ -204,62 +262,88 @@ class ModelPackManager(
     }
 
     /**
-     * Downloads a catalog pack (.tzf.gz or helper) with real streaming byte progress,
-     * automatic retries with backoff, GZIP unpacking, and SHA-256 verification.
+     * Downloads a catalog pack (.tzf.gz or helper) with HTTPS redirects, real streaming progress,
+     * cancellation, transient retry backoff, HTTP 404 catalog refresh (without retrying broken 404 URLs),
+     * gzip decompression integrity check, SHA-256 verification, and atomic file replacement.
      */
     suspend fun downloadFromCatalog(entry: ModelManifestEntry): Result<InstalledModelPack> =
         withContext(Dispatchers.IO) {
+            val trackingId = entry.id
+            var currentEntry = entry
+            activeJobs[trackingId] = coroutineContext.job
             val maxAttempts = retryDelaysMs.size.coerceAtLeast(1)
+            var refreshedOn404 = false
             var lastError: Throwable? = null
 
-            for (attemptIdx in 0 until maxAttempts) {
-                val attemptNum = attemptIdx + 1
-                if (attemptIdx > 0) {
-                    val waitMs = retryDelaysMs[attemptIdx - 1]
-                    setTransferState(
-                        entry.id,
-                        PackTransferState(
-                            status = ModelPackStatus.DOWNLOADING,
-                            progress = 0.02f,
-                            attempt = attemptNum,
-                            maxAttempts = maxAttempts,
-                            stageLabel = "Retrying ($attemptNum/$maxAttempts) after network issue..."
+            try {
+                var attemptIdx = 0
+                while (attemptIdx < maxAttempts) {
+                    val attemptNum = attemptIdx + 1
+                    if (attemptIdx > 0) {
+                        val waitMs = retryDelaysMs[(attemptIdx - 1).coerceAtMost(retryDelaysMs.lastIndex)]
+                        setTransferState(
+                            trackingId,
+                            PackTransferState(
+                                status = ModelPackStatus.DOWNLOADING,
+                                progress = 0.02f,
+                                attempt = attemptNum,
+                                maxAttempts = maxAttempts,
+                                stageLabel = "Retrying ($attemptNum/$maxAttempts) after transient error..."
+                            )
                         )
-                    )
-                    delay(waitMs)
-                }
+                        delay(waitMs)
+                    }
 
-                val attemptResult = runCatching {
-                    setTransferState(
-                        entry.id,
-                        PackTransferState(
-                            status = ModelPackStatus.DOWNLOADING,
-                            progress = 0.03f,
-                            totalBytes = entry.approxSizeBytes,
-                            attempt = attemptNum,
-                            maxAttempts = maxAttempts,
-                            stageLabel = if (attemptNum > 1) "Connecting (attempt $attemptNum/$maxAttempts)..." else "Connecting..."
+                    val outputFileName = currentEntry.helperRole?.fileName ?: currentEntry.unpackedFileName
+                    val destFile = File(modelsDir, outputFileName)
+                    val tempFile = File(modelsDir, "$outputFileName.tmp")
+                    tempFile.delete()
+                    activeTempFiles[trackingId] = tempFile
+
+                    try {
+                        setTransferState(
+                            trackingId,
+                            PackTransferState(
+                                status = ModelPackStatus.DOWNLOADING,
+                                progress = 0.03f,
+                                totalBytes = currentEntry.approxSizeBytes,
+                                attempt = attemptNum,
+                                maxAttempts = maxAttempts,
+                                stageLabel = if (attemptNum > 1) {
+                                    "Connecting (attempt $attemptNum/$maxAttempts)..."
+                                } else {
+                                    "Downloading ${currentEntry.fileName}..."
+                                }
+                            )
                         )
-                    )
-                    val request = Request.Builder().url(entry.downloadUrl).build()
-                    okHttpClient.newCall(request).execute().use { response ->
-                        check(response.isSuccessful) { "HTTP ${response.code} downloading ${entry.name}" }
-                        val body = response.body ?: error("Empty response body")
-                        val contentLen = body.contentLength().takeIf { it > 0L } ?: entry.approxSizeBytes
-                        val outputFileName = entry.helperRole?.fileName ?: "${sanitizeFileName(entry.id)}.tzf"
-                        val destFile = File(modelsDir, outputFileName)
-                        val tempFile = File(modelsDir, "$outputFileName.tmp")
-                        if (tempFile.exists()) tempFile.delete()
-                        val isGzipped = entry.downloadUrl.endsWith(".gz", ignoreCase = true)
-                        val digest = MessageDigest.getInstance("SHA-256")
 
-                        try {
+                        val request = Request.Builder()
+                            .url(currentEntry.downloadUrl)
+                            .header("Accept", "*/*")
+                            .header("User-Agent", "VoxBridge-Android/1.0")
+                            .build()
+                        val call = okHttpClient.newCall(request)
+                        activeCalls[trackingId] = call
+
+                        call.execute().use { response ->
+                            if (!response.isSuccessful) {
+                                throw HttpStatusException(
+                                    response.code,
+                                    "HTTP ${response.code} downloading ${currentEntry.fileName}"
+                                )
+                            }
+                            val body = response.body ?: throw IOException("Empty response body")
+                            val contentLen = body.contentLength().takeIf { it > 0L } ?: currentEntry.approxSizeBytes
+                            val isGzipped = currentEntry.downloadUrl.endsWith(".gz", ignoreCase = true)
+                            val digest = MessageDigest.getInstance("SHA-256")
+
                             val writtenBytes = copyMaybeGunzipped(
                                 rawStream = body.byteStream(),
                                 hintGzip = isGzipped,
                                 destTemp = tempFile,
                                 digest = digest,
-                                compressedContentLength = contentLen
+                                compressedContentLength = contentLen,
+                                cancelCheck = { call.isCanceled() }
                             ) { readCompressed, _ ->
                                 val rawFraction = if (contentLen > 0L) {
                                     (readCompressed.toFloat() / contentLen.toFloat()).coerceIn(0.03f, 0.92f)
@@ -267,7 +351,7 @@ class ModelPackManager(
                                     0.45f
                                 }
                                 setTransferState(
-                                    entry.id,
+                                    trackingId,
                                     PackTransferState(
                                         status = ModelPackStatus.DOWNLOADING,
                                         progress = rawFraction,
@@ -275,13 +359,13 @@ class ModelPackManager(
                                         totalBytes = contentLen,
                                         attempt = attemptNum,
                                         maxAttempts = maxAttempts,
-                                        stageLabel = "Downloading ${(rawFraction * 100).toInt()}% (attempt $attemptNum/$maxAttempts)"
+                                        stageLabel = "Downloading ${currentEntry.fileName} (${(rawFraction * 100).toInt()}%)"
                                     )
                                 )
                             }
 
                             setTransferState(
-                                entry.id,
+                                trackingId,
                                 PackTransferState(
                                     status = ModelPackStatus.VERIFYING,
                                     progress = 0.95f,
@@ -289,79 +373,141 @@ class ModelPackManager(
                                     totalBytes = contentLen,
                                     attempt = attemptNum,
                                     maxAttempts = maxAttempts,
-                                    stageLabel = "Verifying checksum..."
+                                    stageLabel = "Verifying integrity..."
                                 )
                             )
-                            require(writtenBytes > 1024L) { "Downloaded file appears incomplete ($writtenBytes bytes)." }
+                            val minBytes = if (currentEntry.isHelper) 8_192L else 65_536L
+                            require(writtenBytes >= minBytes) {
+                                "Unpacked file appears incomplete ($writtenBytes bytes)."
+                            }
 
                             val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
-                            if (entry.sha256.isNotBlank() && !entry.sha256.equals(shaHex, ignoreCase = true)) {
-                                error("SHA-256 checksum mismatch for ${entry.name}")
+                            if (currentEntry.sha256.isNotBlank() && !currentEntry.sha256.equals(shaHex, ignoreCase = true)) {
+                                error("SHA-256 checksum mismatch for ${currentEntry.name}")
                             }
-                            if (destFile.exists()) destFile.delete()
-                            check(tempFile.renameTo(destFile)) { "Failed finalizing ${destFile.name}" }
+
+                            atomicReplaceFile(tempFile, destFile)
 
                             val entity = InstalledPackEntity(
-                                packId = entry.id,
-                                name = entry.name,
-                                languagesCsv = entry.languages.joinToString(","),
+                                packId = currentEntry.id,
+                                name = currentEntry.name,
+                                languagesCsv = currentEntry.languages.joinToString(","),
                                 localFilePath = destFile.absolutePath,
                                 sizeBytes = writtenBytes,
-                                version = entry.version,
+                                version = currentEntry.version,
                                 sha256 = shaHex,
                                 installedAtMillis = System.currentTimeMillis(),
-                                isHelper = entry.isHelper,
-                                helperRoleName = entry.helperRoleName,
+                                isHelper = currentEntry.isHelper,
+                                helperRoleName = currentEntry.helperRoleName,
                                 isValid = true
                             )
                             installedPackDao.upsertPack(entity)
-                            clearTransferState(entry.id)
-                            entity.toDomain()
-                        } catch (t: Throwable) {
-                            tempFile.delete()
-                            throw t
+                            clearTransferState(trackingId)
+                            return@withContext Result.success(entity.toDomain())
                         }
+                    } catch (ce: CancellationException) {
+                        tempFile.delete()
+                        clearTransferState(trackingId)
+                        throw ce
+                    } catch (httpEx: HttpStatusException) {
+                        tempFile.delete()
+                        lastError = httpEx
+                        if (httpEx.code == 404 && !refreshedOn404) {
+                            refreshedOn404 = true
+                            setTransferState(
+                                trackingId,
+                                PackTransferState(
+                                    status = ModelPackStatus.DOWNLOADING,
+                                    progress = 0.02f,
+                                    attempt = 1,
+                                    maxAttempts = maxAttempts,
+                                    stageLabel = "HTTP 404 — refreshing official models.json..."
+                                )
+                            )
+                            val refreshed = manifestRepository
+                                .fetchRemoteCatalog(TinyAsrNativeBridge.libraryVersion())
+                                .getOrNull()
+                            if (refreshed != null) {
+                                _catalog.value = refreshed
+                                _catalogStatus.value = "Refreshed official models.json (${refreshed.size} packs)"
+                                val updated = findMatchingEntry(refreshed, currentEntry)
+                                if (updated != null && updated.downloadUrl != currentEntry.downloadUrl) {
+                                    currentEntry = updated
+                                    attemptIdx = 0
+                                    continue
+                                }
+                            }
+                            // Never loop retries on a confirmed 404 URL
+                            break
+                        } else if (httpEx.code in listOf(400, 401, 403, 404, 410)) {
+                            break
+                        }
+                    } catch (t: Throwable) {
+                        tempFile.delete()
+                        lastError = t
+                    } finally {
+                        activeCalls.remove(trackingId)
+                        activeTempFiles.remove(trackingId)
                     }
+                    attemptIdx++
                 }
 
-                if (attemptResult.isSuccess) {
-                    return@withContext attemptResult
-                }
-                lastError = attemptResult.exceptionOrNull()
-            }
-
-            val finalMsg = lastError?.message ?: "Download failed after $maxAttempts attempts"
-            setTransferState(
-                entry.id,
-                PackTransferState(
-                    status = ModelPackStatus.ERROR,
-                    progress = 0f,
-                    attempt = maxAttempts,
-                    maxAttempts = maxAttempts,
-                    stageLabel = "Failed after $maxAttempts attempts",
-                    errorMessage = finalMsg
+                val finalMsg = lastError?.message ?: "Download failed after $maxAttempts attempts"
+                setTransferState(
+                    trackingId,
+                    PackTransferState(
+                        status = ModelPackStatus.ERROR,
+                        progress = 0f,
+                        attempt = maxAttempts,
+                        maxAttempts = maxAttempts,
+                        stageLabel = if (lastError is HttpStatusException && lastError.code == 404) {
+                            "HTTP 404 (catalog refreshed)"
+                        } else {
+                            "Download failed"
+                        },
+                        errorMessage = finalMsg
+                    )
                 )
-            )
-            Result.failure(lastError ?: IllegalStateException(finalMsg))
+                Result.failure(lastError ?: IllegalStateException(finalMsg))
+            } finally {
+                activeJobs.remove(trackingId)
+                activeCalls.remove(trackingId)
+                activeTempFiles.remove(trackingId)
+            }
         }
 
+    private fun findMatchingEntry(
+        entries: List<ModelManifestEntry>,
+        previous: ModelManifestEntry
+    ): ModelManifestEntry? {
+        if (previous.isHelper && previous.helperRoleName != null) {
+            entries.firstOrNull { it.helperRoleName == previous.helperRoleName }?.let { return it }
+        }
+        entries.firstOrNull { it.id == previous.id }?.let { return it }
+        val prevLangs = previous.languages.map(SupportedLanguages::normalizeCode).toSet()
+        if (prevLangs.isNotEmpty()) {
+            return entries.firstOrNull { candidate ->
+                val candLangs = candidate.languages.map(SupportedLanguages::normalizeCode).toSet()
+                candLangs.intersect(prevLangs).isNotEmpty()
+            }
+        }
+        return null
+    }
+
     /**
-     * One-tap setup: ensures core helpers (Silero VAD, TinyLID, TinyPAR) + speech packs
-     * matching [selectedInputCodes] are downloaded & SHA-256 verified.
+     * One-tap setup: refreshes official models.json when online, then ensures core helpers
+     * (Silero VAD, TinyLID, TinyPAR) + speech packs matching [selectedInputCodes] are installed.
      */
     suspend fun setupCoreAndSelectedModels(selectedInputCodes: List<String>): Result<Int> =
         withContext(Dispatchers.IO) {
+            runCatching { syncRemoteManifest() }
             val catalogEntries = _catalog.value
-            val installed = installedPackDao.getAllPacksOnce()
-                .map { it.toDomain() }
-                .filter { it.isValid && File(it.localFilePath).exists() }
+            val installed = getValidInstalledPacksOnce()
             val installedIds = installed.map { it.packId }.toSet()
             val normalizedTargets = selectedInputCodes.map(SupportedLanguages::normalizeCode).toSet()
 
             val neededEntries = buildList {
-                // 1. Core helpers first
                 catalogEntries.filter { it.isHelper && it.id !in installedIds }.forEach { add(it) }
-                // 2. Packs covering selected input languages
                 val covered = installed.filter { !it.isHelper }.flatMap { it.languages }.toSet()
                 val remaining = normalizedTargets - covered
                 remaining.forEach { lang ->
@@ -399,6 +545,7 @@ class ModelPackManager(
     }
 
     suspend fun deletePack(pack: InstalledModelPack) = withContext(Dispatchers.IO) {
+        cancelDownload(pack.packId)
         runCatching { File(pack.localFilePath).delete() }
         installedPackDao.deletePack(pack.packId)
         clearTransferState(pack.packId)
@@ -433,6 +580,7 @@ class ModelPackManager(
         destTemp: File,
         digest: MessageDigest,
         compressedContentLength: Long = -1L,
+        cancelCheck: () -> Boolean = { false },
         onProgress: (bytesReadCompressed: Long, bytesWrittenUncompressed: Long) -> Unit = { _, _ -> }
     ): Long {
         val countingRaw = CountingInputStream(rawStream)
@@ -454,13 +602,20 @@ class ModelPackManager(
         FileOutputStream(destTemp).use { out ->
             val buf = ByteArray(32 * 1024)
             while (true) {
+                if (cancelCheck()) {
+                    throw CancellationException("Download cancelled")
+                }
                 val n = source.read(buf)
                 if (n <= 0) break
                 out.write(buf, 0, n)
                 digest.update(buf, 0, n)
                 totalWritten += n
                 val readCompressed = countingRaw.bytesRead
-                val step = if (compressedContentLength > 0L) (compressedContentLength / 25L).coerceAtLeast(16_384L) else 32_768L
+                val step = if (compressedContentLength > 0L) {
+                    (compressedContentLength / 25L).coerceAtLeast(16_384L)
+                } else {
+                    32_768L
+                }
                 if (readCompressed - lastReportedAt >= step || totalWritten == n.toLong()) {
                     lastReportedAt = readCompressed
                     onProgress(readCompressed, totalWritten)
@@ -470,6 +625,30 @@ class ModelPackManager(
         }
         onProgress(countingRaw.bytesRead, totalWritten)
         return totalWritten
+    }
+
+    private fun atomicReplaceFile(source: File, target: File) {
+        target.parentFile?.mkdirs()
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: Throwable) {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+    }
+
+    private fun cleanupTempFiles(packId: String) {
+        modelsDir.listFiles { _, name ->
+            name.startsWith(sanitizeFileName(packId)) && name.endsWith(".tmp")
+        }?.forEach { it.delete() }
     }
 
     private class CountingInputStream(delegate: InputStream) : FilterInputStream(delegate) {
@@ -549,4 +728,6 @@ class ModelPackManager(
     private fun clearTransferState(id: String) {
         _activeStatuses.update { it - id }
     }
+
+    class HttpStatusException(val code: Int, message: String) : IOException(message)
 }
